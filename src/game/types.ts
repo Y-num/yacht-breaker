@@ -1,257 +1,179 @@
-export type FaceValue = 1 | 2 | 3 | 4 | 5 | 6;
+export type SkillTag = 'slash' | 'fire' | 'shock' | 'poison' | 'guard' | 'blood';
 
-export type FaceMod =
-  | 'none'
-  | 'wild'
-  | 'gold'
-  | 'bomb'
-  | 'pierce'
-  | 'vamp'
-  | 'cursed';
+export type CardId =
+  | 'iron_sword'
+  | 'hunter_bow'
+  | 'venom_dagger'
+  | 'iron_shield'
+  | 'fire_staff'
+  | 'blood_blade'
+  | 'twin_fang'
+  | 'thunder_lance'
+  | 'plague_flask'
+  | 'arcane_tome'
+  | 'spiked_buckler'
+  | 'holy_bell'
+  | 'evo_laevateinn'
+  | 'evo_astra'
+  | 'evo_reaper_fang'
+  | 'evo_aegis'
+  | 'evo_blood_scythe'
+  | 'evo_meteor_staff';
 
-export interface DieFace {
-  value: FaceValue;
-  mod: FaceMod;
-}
-
-export interface DieState {
-  id: number;
-  faces: [DieFace, DieFace, DieFace, DieFace, DieFace, DieFace];
-  currentFaceIndex: number;
-  locked: boolean;
-  /** Visual roll animation progress (0 = settled, >0 = tumbling) */
-  rollAnim: number;
-  /** Display face shown briefly during tumble */
-  tumbleValue: FaceValue;
-}
-
-export type HandId =
-  | 'high_card'
-  | 'one_pair'
-  | 'two_pair'
-  | 'three_kind'
-  | 'small_straight'
-  | 'full_house'
-  | 'large_straight'
-  | 'four_kind'
-  | 'yacht';
+export type ModCoreId =
+  | 'core_multi'
+  | 'core_haste'
+  | 'core_venom'
+  | 'core_ignite'
+  | 'core_chain'
+  | 'core_vamp'
+  | 'core_crit'
+  | 'core_barrier';
 
 export type RelicId =
-  | 'clover'
-  | 'mirror_bowl'
-  | 'sixth_die'
-  | 'pinzoro_seal'
-  | 'chinchiro_soul'
-  | 'loaded_weight'
-  | 'rigged_magnet'
-  | 'golden_goblet'
-  | 'combo_gear'
-  | 'chaos_trigger'
-  | 'blood_pact'
-  | 'overclock_spring';
+  | 'berserk_torc'
+  | 'alchemist_vial'
+  | 'perpetual_gear'
+  | 'thorn_mail'
+  | 'greed_crown'
+  | 'opening_horn'
+  | 'chain_prism'
+  | 'blood_chalice'
+  | 'ancient_anvil'
+  | 'wind_boots';
 
-export type StarterId = 'gambler' | 'pinzoro' | 'straight';
+export type SanctuaryUpgradeId =
+  | 'deck_slots'
+  | 'vitality'
+  | 'attack_power'
+  | 'loot_luck'
+  | 'starter_core'
+  | 'advanced_pool';
 
-export interface HandEval {
-  handId: HandId;
-  handName: string;
-  /** Resolved face values after optimal wild substitution */
-  resolvedValues: FaceValue[];
-  /** Indices of dice that directly contributed to the hand */
-  scoringIndices: number[];
-  /** Base damage before multipliers */
+export interface CardDef {
+  id: CardId;
+  name: string;
+  icon: string;
+  tag: SkillTag;
+  rarity: 'common' | 'rare' | 'mythic';
+  isEvolved?: boolean;
+  requiresAdvancedPool?: boolean;
+  cooldown: number;
   baseDamage: number;
-  /** Hand multiplier (including Hand Level bonus) */
-  handMult: number;
-  /** Additional multipliers from face mods & relics */
-  bonusMult: number;
-  /** Total effective multiplier */
-  totalMult: number;
-  /** Special triggers detected */
-  isPinzoro: boolean;
-  hasHifumi: boolean;
-  hasShigoro: boolean;
-  goldEarned: number;
-  healAmount: number;
+  hits: number;
+  shieldGain: number;
+  healGain: number;
   selfDamage: number;
-  bombCount: number;
-  pierceCount: number;
-}
-
-export interface HandDef {
-  id: HandId;
-  name: string;
-  shortDesc: string;
-  attackDesc: string;
-  baseDamage: number;
-  baseMult: number;
-  levelDmgGain: number;
-  levelMultGain: number;
+  poisonApply: number;
+  burnApply: number;
+  shockApply: number;
+  critBonus: number;
+  aoe: boolean;
   color: string;
-}
-
-export interface FaceModDef {
-  id: FaceMod;
-  name: string;
-  badge: string;
-  color: string;
-  bgColor: string;
   desc: string;
+  chainDesc?: string;
+}
+
+export interface ModCoreDef {
+  id: ModCoreId;
+  name: string;
+  icon: string;
+  shortName: string;
+  color: string;
+  desc: string;
+}
+
+export interface EvolutionRecipe {
+  baseCardId: CardId;
+  requiredCoreId: ModCoreId;
+  resultCardId: CardId;
+  hint: string;
 }
 
 export interface RelicDef {
   id: RelicId;
   name: string;
   icon: string;
-  rarity: 'common' | 'rare' | 'legend';
-  cost: number;
   desc: string;
 }
 
-export interface StarterDef {
-  id: StarterId;
-  name: string;
-  subtitle: string;
-  color: string;
-  maxHp: number;
-  moveSpeed: number;
-  startGold: number;
-  maxLocks: number;
-  desc: string;
-  createDice: () => DieState[];
-}
-
-export interface LevelUpPerk {
-  id: string;
+export interface SanctuaryUpgradeDef {
+  id: SanctuaryUpgradeId;
   name: string;
   icon: string;
-  desc: string;
-  color: string;
+  maxLevel: number;
+  baseCost: number;
+  costStep: number;
+  desc: (level: number) => string;
 }
 
-export type ShopItem =
+export interface CardInstance {
+  uid: string;
+  cardId: CardId;
+  stars: 1 | 2 | 3;
+  cores: ModCoreId[];
+  cdRemaining: number;
+  cdTotal: number;
+  buffNextMult: number;
+  flashTimer: number;
+}
+
+export type LootItem =
   | {
       uid: string;
-      kind: 'face_value';
-      targetValue: FaceValue;
-      cost: number;
-      sold: boolean;
-      title: string;
-      desc: string;
+      kind: 'card';
+      card: CardInstance;
     }
   | {
       uid: string;
-      kind: 'face_mod';
-      mod: FaceMod;
-      cost: number;
-      sold: boolean;
-      title: string;
-      desc: string;
-    }
-  | {
-      uid: string;
-      kind: 'hand_level';
-      handId: HandId;
-      cost: number;
-      sold: boolean;
-      title: string;
-      desc: string;
-    }
-  | {
-      uid: string;
-      kind: 'relic';
-      relicId: RelicId;
-      cost: number;
-      sold: boolean;
-      title: string;
-      desc: string;
+      kind: 'core';
+      coreId: ModCoreId;
     };
 
-export type EnemyKind =
+export type EnemyArchetype =
   | 'slime'
-  | 'charger'
-  | 'shooter'
-  | 'golem'
-  | 'boss_5'
-  | 'boss_10';
+  | 'goblin'
+  | 'knight'
+  | 'pyromancer'
+  | 'elite_ogre'
+  | 'boss_dragon';
 
-export interface Enemy {
+export interface EnemyUnit {
   id: number;
-  kind: EnemyKind;
+  archetype: EnemyArchetype;
+  name: string;
   x: number;
   y: number;
-  vx: number;
-  vy: number;
   radius: number;
   hp: number;
   maxHp: number;
+  shield: number;
+  attack: number;
+  attackCd: number;
+  attackInterval: number;
   speed: number;
-  damage: number;
-  xp: number;
-  goldChance: number;
+  poison: number;
+  burn: number;
+  shock: number;
   hitFlash: number;
-  /** Behavior timer for charger dash or shooter fire */
-  aiTimer: number;
-  aiState: 'chase' | 'windup' | 'dash';
-  dashDirX: number;
-  dashDirY: number;
+  isElite: boolean;
   isBoss: boolean;
-  name?: string;
+  color: string;
 }
 
-export interface Projectile {
-  id: number;
+export interface VisualProjectile {
   x: number;
   y: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  damage: number;
-  pierce: number;
-  bounces: number;
-  homing: number;
-  explodeRadius: number;
+  tx: number;
+  ty: number;
+  progress: number;
+  speed: number;
   color: string;
-  life: number;
-  maxLife: number;
-  fromEnemy: boolean;
-  hitIds: Set<number>;
-  trail: Array<{ x: number; y: number }>;
+  size: number;
+  arcHeight: number;
 }
 
-export interface LaserBeam {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  width: number;
-  color: string;
-  life: number;
-  maxLife: number;
-}
-
-export interface SlashRing {
-  x: number;
-  y: number;
-  radius: number;
-  maxRadius: number;
-  angleOffset: number;
-  color: string;
-  life: number;
-  maxLife: number;
-}
-
-export interface MeteorStrike {
-  x: number;
-  y: number;
-  radius: number;
-  damage: number;
-  delay: number;
-  maxDelay: number;
-  color: string;
-}
-
-export interface Explosion {
+export interface VisualSlash {
   x: number;
   y: number;
   radius: number;
@@ -260,17 +182,14 @@ export interface Explosion {
   maxLife: number;
 }
 
-export interface Pickup {
-  id: number;
-  kind: 'xp' | 'gold' | 'heart';
-  x: number;
-  y: number;
-  value: number;
-  vx: number;
-  vy: number;
+export interface VisualLightning {
+  points: Array<{ x: number; y: number }>;
+  color: string;
+  life: number;
+  maxLife: number;
 }
 
-export interface FloatingText {
+export interface FloatingPopup {
   x: number;
   y: number;
   vy: number;
@@ -281,30 +200,27 @@ export interface FloatingText {
   maxLife: number;
 }
 
-export interface Particle {
+export interface DropChestAnim {
   x: number;
   y: number;
-  vx: number;
   vy: number;
-  size: number;
+  icon: string;
   color: string;
   life: number;
-  maxLife: number;
 }
 
-export type GamePhase =
-  | 'title'
-  | 'combat'
-  | 'level_up'
-  | 'shop'
-  | 'paused'
-  | 'victory'
+export interface MetaSaveData {
+  bestDistance: number;
+  lastDistance: number;
+  totalRuns: number;
+  soulShards: number;
+  upgrades: Record<SanctuaryUpgradeId, number>;
+  discoveredCards: CardId[];
+  discoveredCores: ModCoreId[];
+}
+
+export type RunPhase =
+  | 'sanctuary'
+  | 'expedition'
+  | 'boss_relic'
   | 'gameover';
-
-export interface RunStats {
-  kills: number;
-  totalDamage: number;
-  biggestHit: number;
-  rollsCount: number;
-  handCounts: Record<HandId, number>;
-}

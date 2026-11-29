@@ -1,29 +1,31 @@
 import './style.css';
-import { GameEngine } from './game/engine';
-import { GameRenderer } from './game/renderer';
-import { GameUI } from './ui/app';
+import { AutoBattlerEngine } from './game/engine';
+import { BattleRenderer } from './game/renderer';
+import { AppUI } from './ui/app';
 
-const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
-const uiRoot = document.getElementById('ui-root') as HTMLElement;
-
-const engine = new GameEngine();
-const renderer = new GameRenderer(canvas);
-const ui = new GameUI(uiRoot, engine, canvas);
+const canvas = document.getElementById('battle-canvas') as HTMLCanvasElement;
+const engine = new AutoBattlerEngine();
+const renderer = new BattleRenderer(canvas);
+const ui = new AppUI(engine, renderer);
 
 renderer.resize();
 window.addEventListener('resize', () => renderer.resize());
 
-let lastTime = performance.now();
+let lastNow = performance.now();
 
-function loop(now: number): void {
-  const dt = (now - lastTime) / 1000;
-  lastTime = now;
+function frame(now: number): void {
+  const dt = (now - lastNow) / 1000;
+  lastNow = now;
 
-  engine.update(dt);
-  renderer.render(engine, dt);
-  ui.tickFrame();
+  if (engine.phase === 'expedition') {
+    engine.update(dt);
+    renderer.render(engine, dt);
+    ui.tickFrame();
+  } else if (engine.phase === 'boss_relic' || engine.phase === 'gameover') {
+    renderer.render(engine, 0);
+  }
 
-  requestAnimationFrame(loop);
+  requestAnimationFrame(frame);
 }
 
-requestAnimationFrame(loop);
+requestAnimationFrame(frame);

@@ -1,896 +1,817 @@
 import { sfx } from '../game/audio';
 import {
-  FACE_MODS,
-  HANDS,
-  HAND_ORDER,
+  CARDS,
+  EVOLUTION_RECIPES,
+  MOD_CORES,
   RELICS,
-  STARTER_CLASSES,
+  SANCTUARY_UPGRADES,
+  TAG_LABELS,
 } from '../game/catalog';
-import { computeDeckDistribution, getActiveFace } from '../game/dice';
-import { GameEngine, MAX_STORY_WAVE } from '../game/engine';
-import type {
-  DieFace,
-  FaceMod,
-  FaceValue,
-  GamePhase,
-  StarterId,
-} from '../game/types';
+import { AutoBattlerEngine, MAX_LOOT_BAG, MAX_SOCKETS_PER_CARD } from '../game/engine';
+import type { BattleRenderer } from '../game/renderer';
+import { getUpgradeCost } from '../game/storage';
+import type { RelicId, SanctuaryUpgradeId } from '../game/types';
 
-// 3x3 grid positions (1..9) for standard die pips
-const PIP_POSITIONS: Record<FaceValue, number[]> = {
-  1: [5],
-  2: [3, 7],
-  3: [3, 5, 7],
-  4: [1, 3, 7, 9],
-  5: [1, 3, 5, 7, 9],
-  6: [1, 3, 4, 6, 7, 9],
-};
+type Selection =
+  | { type: 'deck'; slot: number }
+  | { type: 'loot'; uid: string }
+  | null;
 
-function renderDieFaceHtml(
-  face: DieFace,
-  opts: {
-    small?: boolean;
-    locked?: boolean;
-    rolling?: boolean;
-    displayValue?: FaceValue;
-  } = {}
-): string {
-  const val = opts.displayValue ?? face.value;
-  const modDef = FACE_MODS[face.mod];
-  const pips = PIP_POSITIONS[val];
-  const cells = Array.from({ length: 9 }, (_, i) => {
-    const cellNum = i + 1;
-    if (!pips.includes(cellNum)) return '<span></span>';
-    const isRedOne = val === 1 && face.mod === 'none';
-    return `<span class="pip${isRedOne ? ' red-one' : ''}"></span>`;
-  }).join('');
-
-  const classes = [
-    'die-cube',
-    opts.small ? 'small' : '',
-    opts.locked ? 'locked' : '',
-    opts.rolling ? 'rolling' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-
-  const lockTag = opts.locked ? '<span class="die-lock-tag">LOCK</span>' : '';
-  const modBadge =
-    face.mod !== 'none'
-      ? `<span class="die-mod-badge" style="color:${modDef.color}">${modDef.badge}</span>`
-      : '';
-
-  return `
-    <div class="${classes}" style="background:${modDef.bgColor};color:${modDef.color}">
-      ${lockTag}
-      ${modBadge}
-      ${cells}
-    </div>
-  `;
-}
-
-export class GameUI {
-  private selectedStarter: StarterId = 'gambler';
+export class AppUI {
+  private selection: Selection = null;
   private showGuideModal = false;
-  private lastRenderedPhase: GamePhase | null = null;
-  private lastDiceStructureKey = '';
 
-  // Cached DOM nodes for smooth 60fps updates
-  private hpFillEl: HTMLElement | null = null;
-  private hpTextEl: HTMLElement | null = null;
-  private xpFillEl: HTMLElement | null = null;
-  private xpTextEl: HTMLElement | null = null;
-  private timerEl: HTMLElement | null = null;
-  private killsEl: HTMLElement | null = null;
-  private goldEl: HTMLElement | null = null;
-  private rollBarEl: HTMLElement | null = null;
-  private dashBtnEl: HTMLElement | null = null;
+  // Cached DOM references for 60fps smooth updates
+  private shellEl: HTMLElement;
+  private topBarEl: HTMLElement;
+  private relicBarEl: HTMLElement;
+  private workbenchEl: HTMLElement;
+  private modalRootEl: HTMLElement;
+
+  private distMainEl: HTMLElement | null = null;
+  private progressFillEl: HTMLElement | null = null;
+  private cdFillEls: Array<HTMLElement | null> = [];
+  private deckSlotEls: Array<HTMLElement | null> = [];
 
   constructor(
-    private root: HTMLElement,
-    private engine: GameEngine,
-    private canvas: HTMLCanvasElement
+    private engine: AutoBattlerEngine,
+    private renderer: BattleRenderer
   ) {
+    this.shellEl = document.getElementById('layout-shell')!;
+    this.topBarEl = document.getElementById('top-bar')!;
+    this.relicBarEl = document.getElementById('relic-bar')!;
+    this.workbenchEl = document.getElementById('workbench-panel')!;
+    this.modalRootEl = document.getElementById('modal-root')!;
+
     this.engine.onStateChange = () => this.syncUI();
-    this.bindInputs();
+
+    window.addEventListener('touchstart', () => sfx.unlock(), { passive: true });
+    window.addEventListener('pointerdown', () => sfx.unlock(), { passive: true });
+
     this.syncUI();
   }
 
-  private bindInputs(): void {
-    window.addEventListener('keydown', (e) => {
-      sfx.unlock();
-      this.engine.keys.add(e.code);
-
-      if (e.code === 'Escape') {
-        if (this.showGuideModal) {
-          this.showGuideModal = false;
-          this.syncUI();
-          return;
-        }
-        this.engine.togglePause();
-        return;
-      }
-
-      if (e.code === 'KeyH') {
-        if (this.engine.phase === 'combat' || this.engine.phase === 'paused') {
-          this.showGuideModal = !this.showGuideModal;
-          if (this.showGuideModal && this.engine.phase === 'combat') {
-            this.engine.phase = 'paused';
-          } else if (!this.showGuideModal && this.engine.phase === 'paused') {
-            this.engine.phase = 'combat';
-          }
-          this.syncUI();
-        }
-        return;
-      }
-
-      if (this.engine.phase === 'combat') {
-        if (e.code === 'Space') {
-          e.preventDefault();
-          this.engine.triggerDash();
-        } else if (e.code === 'KeyQ') {
-          this.engine.toggleAutoHold();
-        } else if (e.code.startsWith('Digit')) {
-          const num = Number(e.code.replace('Digit', ''));
-          if (num >= 1 && num <= 6) {
-            this.engine.toggleLock(num - 1);
-          }
-        }
-      } else if (this.engine.phase === 'level_up') {
-        if (e.code.startsWith('Digit')) {
-          const idx = Number(e.code.replace('Digit', '')) - 1;
-          const perk = this.engine.levelUpChoices[idx];
-          if (perk) this.engine.chooseLevelUpPerk(perk.id);
-        }
-      }
-    });
-
-    window.addEventListener('keyup', (e) => {
-      this.engine.keys.delete(e.code);
-    });
-
-    window.addEventListener('blur', () => {
-      this.engine.keys.clear();
-      this.engine.clearTransientInputs();
-    });
-
-    // Global audio unlock for iOS Safari / Android Chrome
-    window.addEventListener('touchstart', () => sfx.unlock(), { passive: true });
-
-    // Relative virtual thumbstick on canvas (supports multi-touch alongside HUD taps)
-    let activePointerId: number | null = null;
-    let joyOriginX = 0;
-    let joyOriginY = 0;
-
-    const updateJoystick = (clientX: number, clientY: number) => {
-      const dx = clientX - joyOriginX;
-      const dy = clientY - joyOriginY;
-      const dist = Math.hypot(dx, dy);
-      this.engine.joystickVisual = {
-        originX: joyOriginX,
-        originY: joyOriginY,
-        curX: clientX,
-        curY: clientY,
-      };
-      if (dist > 8) {
-        this.engine.joystickVector = {
-          x: dx / dist,
-          y: dy / dist,
-        };
-      } else {
-        this.engine.joystickVector = null;
-      }
-    };
-
-    this.canvas.addEventListener('pointerdown', (e) => {
-      sfx.unlock();
-      if (this.engine.phase !== 'combat') return;
-      if (activePointerId !== null) return;
-      activePointerId = e.pointerId;
-      joyOriginX = e.clientX;
-      joyOriginY = e.clientY;
-      this.engine.joystickVisual = {
-        originX: joyOriginX,
-        originY: joyOriginY,
-        curX: joyOriginX,
-        curY: joyOriginY,
-      };
-      this.engine.joystickVector = null;
-    });
-
-    window.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== activePointerId || this.engine.phase !== 'combat') return;
-      updateJoystick(e.clientX, e.clientY);
-    });
-
-    const releasePointer = (e: PointerEvent) => {
-      if (e.pointerId !== activePointerId) return;
-      activePointerId = null;
-      this.engine.joystickVector = null;
-      this.engine.joystickVisual = null;
-    };
-
-    window.addEventListener('pointerup', releasePointer);
-    window.addEventListener('pointercancel', releasePointer);
-  }
-
-  /** Called every animation frame for smooth bars without rebuilding DOM */
+  /** Smooth 60fps updates for distance, boss bar, and card cooldowns */
   public tickFrame(): void {
-    if (this.engine.phase !== 'combat') return;
+    if (this.engine.phase === 'sanctuary') return;
 
-    if (this.hpFillEl && this.hpTextEl) {
-      const pct = Math.max(0, (this.engine.hp / this.engine.maxHp) * 100);
-      this.hpFillEl.style.width = `${pct}%`;
-      this.hpTextEl.textContent = `HP ${Math.ceil(this.engine.hp)}/${this.engine.maxHp}`;
+    if (this.distMainEl) {
+      this.distMainEl.textContent = `${Math.floor(this.engine.distance)}m`;
     }
 
-    if (this.xpFillEl && this.xpTextEl) {
-      const xpPct = Math.min(100, (this.engine.xp / this.engine.xpToNext) * 100);
-      this.xpFillEl.style.width = `${xpPct}%`;
-      this.xpTextEl.textContent = `Lv.${this.engine.level}`;
+    if (this.progressFillEl) {
+      // Progress within current 100m Boss chapter
+      const pct = (this.engine.distance % 100);
+      this.progressFillEl.style.width = `${Math.min(100, pct)}%`;
     }
 
-    if (this.timerEl) {
-      if (this.engine.wave === MAX_STORY_WAVE && !this.engine.isEndless && this.engine.waveTimer <= 0) {
-        this.timerEl.textContent = 'BOSS!';
-      } else {
-        this.timerEl.textContent = `${Math.ceil(this.engine.waveTimer)}s`;
+    for (let i = 0; i < this.engine.deck.length; i++) {
+      const card = this.engine.deck[i];
+      const fillEl = this.cdFillEls[i];
+      const slotEl = this.deckSlotEls[i];
+      if (card && fillEl) {
+        const pct = Math.max(
+          0,
+          Math.min(100, ((card.cdTotal - card.cdRemaining) / card.cdTotal) * 100)
+        );
+        fillEl.style.width = `${pct}%`;
       }
-    }
-
-    if (this.killsEl) {
-      this.killsEl.textContent = `撃破 ${this.engine.stats.kills}`;
-    }
-
-    if (this.goldEl) {
-      this.goldEl.textContent = `🪙 ${this.engine.gold}G`;
-    }
-
-    if (this.rollBarEl) {
-      const p = Math.min(
-        100,
-        (this.engine.rollTimer / this.engine.getEffectiveRollInterval()) * 100
-      );
-      this.rollBarEl.style.width = `${p}%`;
-    }
-
-    if (this.dashBtnEl) {
-      if (this.engine.dashCooldown > 0) {
-        this.dashBtnEl.classList.add('cooling');
-        this.dashBtnEl.textContent = `[Space] 回避+即ロール (${this.engine.dashCooldown.toFixed(1)}s)`;
-      } else {
-        this.dashBtnEl.classList.remove('cooling');
-        this.dashBtnEl.textContent = '[Space] 回避ダッシュ＆即ロール OK!';
+      if (slotEl) {
+        if (card && card.flashTimer > 0) {
+          slotEl.classList.add('firing');
+        } else {
+          slotEl.classList.remove('firing');
+        }
       }
     }
   }
 
   public syncUI(): void {
-    const phase = this.engine.phase;
-    const structureKey = `${phase}:${this.showGuideModal}:${this.engine.dice.length}:${this.engine.pendingShopItemUid ?? ''}`;
+    // Validate selection still exists
+    if (this.selection?.type === 'loot') {
+      const selUid = this.selection.uid;
+      const stillThere = this.engine.lootBag.some((i) => i.uid === selUid);
+      if (!stillThere) this.selection = null;
+    } else if (this.selection?.type === 'deck') {
+      if (this.selection.slot >= this.engine.deck.length) {
+        this.selection = null;
+      }
+    }
 
-    // Render full screen views for non-combat phases or initial combat entry
-    if (
-      phase === 'title' ||
-      phase === 'shop' ||
-      phase === 'level_up' ||
-      phase === 'victory' ||
-      phase === 'gameover' ||
-      this.showGuideModal ||
-      this.lastRenderedPhase !== phase ||
-      this.lastDiceStructureKey !== structureKey
-    ) {
-      this.renderFull();
-      this.lastRenderedPhase = phase;
-      this.lastDiceStructureKey = structureKey;
+    if (this.engine.phase === 'sanctuary') {
+      this.shellEl.className = 'mode-sanctuary';
+      this.renderSanctuary();
+      this.renderModals();
       return;
     }
 
-    // In combat/paused, update only the Dice Tray & Relics cleanly
-    if (phase === 'combat' || phase === 'paused') {
-      this.updateCombatTrayDom();
+    const wasSanctuary = this.shellEl.classList.contains('mode-sanctuary');
+    this.shellEl.className = 'mode-expedition';
+    if (wasSanctuary) {
+      requestAnimationFrame(() => this.renderer.resize());
     }
+
+    this.renderExpeditionTopBar();
+    this.renderRelicBar();
+    this.renderWorkbench();
+    this.renderModals();
   }
 
-  private renderFull(): void {
-    const phase = this.engine.phase;
+  private renderSanctuary(): void {
+    const meta = this.engine.meta;
 
-    if (phase === 'title') {
-      this.renderTitle();
-      return;
-    }
-
-    if (phase === 'shop') {
-      this.renderShop();
-      return;
-    }
-
-    // Combat HUD base (underlays level_up, paused, guide, victory, gameover)
-    const hudHtml = this.buildCombatHudHtml();
-    let modalHtml = '';
-
-    if (this.showGuideModal) {
-      modalHtml = this.buildGuideModalHtml();
-    } else if (phase === 'level_up') {
-      modalHtml = this.buildLevelUpModalHtml();
-    } else if (phase === 'paused') {
-      modalHtml = this.buildPausedModalHtml();
-    } else if (phase === 'victory') {
-      modalHtml = this.buildResultModalHtml(true);
-    } else if (phase === 'gameover') {
-      modalHtml = this.buildResultModalHtml(false);
-    }
-
-    this.root.innerHTML = hudHtml + modalHtml;
-    this.cacheCombatElements();
-    this.bindDynamicEvents();
-  }
-
-  private updateCombatTrayDom(): void {
-    const trayEl = this.root.querySelector('#hud-bottom-slot');
-    if (trayEl) {
-      trayEl.innerHTML = this.buildBottomTrayInnerHtml();
-    }
-    const relicStrip = this.root.querySelector('#relic-strip');
-    if (relicStrip) {
-      relicStrip.innerHTML = this.buildRelicStripHtml();
-    }
-    this.cacheCombatElements();
-    this.bindCombatTrayEvents();
-  }
-
-  private cacheCombatElements(): void {
-    this.hpFillEl = this.root.querySelector('#hp-fill');
-    this.hpTextEl = this.root.querySelector('#hp-text');
-    this.xpFillEl = this.root.querySelector('#xp-fill');
-    this.xpTextEl = this.root.querySelector('#xp-text');
-    this.timerEl = this.root.querySelector('#wave-timer');
-    this.killsEl = this.root.querySelector('#wave-kills');
-    this.goldEl = this.root.querySelector('#hud-gold');
-    this.rollBarEl = this.root.querySelector('#roll-bar-fill');
-    this.dashBtnEl = this.root.querySelector('#btn-dash');
-  }
-
-  private renderTitle(): void {
-    const starterCards = STARTER_CLASSES.map((st) => {
-      const selected = st.id === this.selectedStarter;
-      const previewDice = st
-        .createDice()
-        .slice(0, 5)
-        .map((d) => renderDieFaceHtml(d.faces[1], { small: true }))
-        .join('');
+    const upgradesHtml = SANCTUARY_UPGRADES.map((u) => {
+      const lv = meta.upgrades[u.id] ?? 0;
+      const isMax = lv >= u.maxLevel;
+      const cost = getUpgradeCost(u.id, lv);
+      const canBuy = !isMax && meta.soulShards >= cost;
 
       return `
-        <button class="starter-card interactive ${selected ? 'selected' : ''}" data-starter="${st.id}">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-            <strong style="font-size:16px;color:${st.color}">${st.name}</strong>
-            <span style="font-size:11px;color:var(--muted);">${st.subtitle}</span>
+        <div class="upgrade-card">
+          <div>
+            <div style="font-size:13.5px;font-weight:900;">
+              ${u.icon} ${u.name} <span style="color:var(--cyan);font-size:11.5px;">Lv.${lv}/${u.maxLevel}</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.35;">
+              ${u.desc(lv)}
+            </div>
           </div>
-          <p style="margin:0 0 10px;font-size:12px;color:#cbd5e1;line-height:1.45;">${st.desc}</p>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${previewDice}</div>
-          <div style="font-size:11px;color:var(--muted);">HP ${st.maxHp} / ロック枠 ${st.maxLocks} / 初期 ${st.startGold}G</div>
-        </button>
+          <button
+            class="btn-act ${canBuy ? 'gold' : ''}"
+            data-buy-upgrade="${u.id}"
+            ${!canBuy ? 'disabled' : ''}
+            style="min-width:82px;text-align:center;"
+          >
+            ${isMax ? 'MAX' : `💎 ${cost}`}
+          </button>
+        </div>
       `;
     }).join('');
 
-    this.root.innerHTML = `
-      <div class="overlay interactive">
-        <div class="modal-box">
-          <div class="title-hero">
-            <div class="title-logo">🎲 YACHT BREAKER</div>
-            <div class="title-sub">完成されたダイス役ゲーム「ヨット」を魔改造する ローグライト・ヴァンサバ</div>
+    this.workbenchEl.innerHTML = `
+      <div class="hero-banner">
+        <div class="game-title">⚔️ RELIC CHAIN</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px;">
+          ドロップ品を合成・連鎖させ、前回の墓標を超えて進むオートバトラー
+        </div>
+
+        <div class="record-strip">
+          <div class="record-box">
+            <div class="record-label">🚩 前回の到達</div>
+            <div class="record-val" style="color:var(--cyan);">${meta.lastDistance}m</div>
           </div>
-
-          <div class="rules-strip">
-            <div class="rule-card">
-              <strong>1. 避けて、自動3連ロール</strong>
-              WASD / ドラッグで群れを回避。ダイスは自動で3回振り直され、<strong>3投目に成立した「役」で必殺攻撃</strong>が炸裂！
-            </div>
-            <div class="rule-card">
-              <strong>2. ロックで確率を操る</strong>
-              1〜2投目の間にダイスをクリック（または1〜5キー）で<strong>キープ</strong>！『Space』で回避ダッシュ＋即ロール！
-            </div>
-            <div class="rule-card">
-              <strong>3. ショップで面を魔改造</strong>
-              ウェーブ間に<strong>「出目の書き換え」「特殊効果スタンプ」「ルール破壊レリック」</strong>で確率を壊す最強ビルドを作ろう！
-            </div>
+          <div class="record-box">
+            <div class="record-label">👑 過去最高記録</div>
+            <div class="record-val" style="color:var(--gold);">${meta.bestDistance}m</div>
           </div>
-
-          <h3 style="margin-bottom:10px;font-size:14px;color:var(--gold);">初期デッキを選択</h3>
-          <div class="starter-grid">${starterCards}</div>
-
-          <div style="text-align:center;">
-            <button id="btn-start-run" class="btn-primary interactive">ゲーム開始（出撃！）</button>
+          <div class="record-box">
+            <div class="record-label">💎 ソウル結晶</div>
+            <div class="record-val" style="color:#c084fc;">${meta.soulShards}</div>
           </div>
         </div>
+
+        <button id="btn-start-exp" class="btn-depart">⚔️ 遠征に出発する</button>
+
+        <div style="display:flex;justify-content:center;gap:8px;margin-top:10px;">
+          <button id="btn-open-guide" class="ctrl-btn">📖 進化レシピ＆図鑑 (${meta.discoveredCards.length}/${Object.keys(CARDS).length})</button>
+          <button id="btn-toggle-mute" class="ctrl-btn">${sfx.muted ? '🔇 消音中' : '🔊 効果音ON'}</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-title">
+          <span>🏛️ 遺物聖堂（永続強化・アンロック）</span>
+          <span>次の遠征から常時発動</span>
+        </div>
+        <div class="upgrade-list">${upgradesHtml}</div>
       </div>
     `;
 
-    this.root.querySelectorAll('[data-starter]').forEach((el) => {
+    this.workbenchEl.querySelector('#btn-start-exp')?.addEventListener('click', () => {
+      sfx.unlock();
+      this.selection = { type: 'deck', slot: 0 };
+      this.engine.startExpedition();
+    });
+
+    this.workbenchEl.querySelector('#btn-open-guide')?.addEventListener('click', () => {
+      this.showGuideModal = true;
+      this.renderModals();
+    });
+
+    this.workbenchEl.querySelector('#btn-toggle-mute')?.addEventListener('click', () => {
+      sfx.muted = !sfx.muted;
+      this.renderSanctuary();
+    });
+
+    this.workbenchEl.querySelectorAll('[data-buy-upgrade]').forEach((el) => {
       el.addEventListener('click', () => {
-        sfx.unlock();
-        this.selectedStarter = el.getAttribute('data-starter') as StarterId;
-        this.renderTitle();
+        const id = el.getAttribute('data-buy-upgrade') as SanctuaryUpgradeId;
+        this.engine.buySanctuaryUpgrade(id);
+      });
+    });
+  }
+
+  private renderExpeditionTopBar(): void {
+    const nextBossDist = (Math.floor(this.engine.distance / 100) + 1) * 100;
+    const pct = this.engine.distance % 100;
+
+    const lastBadge =
+      this.engine.prevLastDistance > 0
+        ? `<span style="color:${this.engine.passedLastRecord ? '#4ade80' : '#7dd3fc'};">🚩前回 ${this.engine.prevLastDistance}m${this.engine.passedLastRecord ? '✓' : ''}</span>`
+        : '';
+
+    this.topBarEl.innerHTML = `
+      <div class="exp-header">
+        <div class="dist-readout">
+          <span id="dist-main" class="dist-main">${Math.floor(this.engine.distance)}m</span>
+          <span class="dist-records">
+            ${lastBadge}
+            👑最高 ${Math.max(this.engine.prevBestDistance, Math.floor(this.engine.distance))}m
+            | 💀次ボス ${nextBossDist}m
+          </span>
+        </div>
+        <div class="ctrl-group">
+          <button class="ctrl-btn ${this.engine.speedMult === 1 ? 'active' : ''}" data-spd="1">1x</button>
+          <button class="ctrl-btn ${this.engine.speedMult === 2 ? 'active' : ''}" data-spd="2">2x</button>
+          <button class="ctrl-btn ${this.engine.speedMult === 3 ? 'active' : ''}" data-spd="3">3x</button>
+          <button id="btn-exp-pause" class="ctrl-btn ${this.engine.paused ? 'active' : ''}">${this.engine.paused ? '▶再開' : '⏸'}</button>
+          <button id="btn-exp-guide" class="ctrl-btn" title="進化レシピ">📖</button>
+          <button id="btn-exp-mute" class="ctrl-btn">${sfx.muted ? '🔇' : '🔊'}</button>
+          <button id="btn-exp-retreat" class="ctrl-btn" title="帰還して結晶を持ち帰る">🏳️</button>
+        </div>
+      </div>
+      <div class="progress-track">
+        <div id="exp-progress-fill" class="progress-fill" style="width:${pct}%"></div>
+      </div>
+    `;
+
+    this.distMainEl = this.topBarEl.querySelector('#dist-main');
+    this.progressFillEl = this.topBarEl.querySelector('#exp-progress-fill');
+
+    this.topBarEl.querySelectorAll('[data-spd]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const s = Number(el.getAttribute('data-spd')) as 1 | 2 | 3;
+        this.engine.setSpeed(s);
       });
     });
 
-    this.root.querySelector('#btn-start-run')?.addEventListener('click', () => {
-      sfx.unlock();
-      this.engine.startNewRun(this.selectedStarter);
+    this.topBarEl.querySelector('#btn-exp-pause')?.addEventListener('click', () => {
+      this.engine.togglePause();
+    });
+
+    this.topBarEl.querySelector('#btn-exp-guide')?.addEventListener('click', () => {
+      this.showGuideModal = true;
+      this.renderModals();
+    });
+
+    this.topBarEl.querySelector('#btn-exp-mute')?.addEventListener('click', () => {
+      sfx.muted = !sfx.muted;
+      this.renderExpeditionTopBar();
+    });
+
+    this.topBarEl.querySelector('#btn-exp-retreat')?.addEventListener('click', () => {
+      this.engine.retreatExpedition();
     });
   }
 
-  private buildRelicStripHtml(): string {
-    return Array.from(this.engine.relics)
-      .map((id) => {
-        const r = RELICS[id];
-        return `<span class="relic-chip" title="${r.name}: ${r.desc}">${r.icon}</span>`;
-      })
-      .join('');
-  }
+  private renderRelicBar(): void {
+    const relicHtml =
+      this.engine.relics.size === 0
+        ? '<span style="color:var(--muted);">遺物なし（100mごとのボス撃破で獲得）</span>'
+        : Array.from(this.engine.relics)
+            .map((id) => {
+              const r = RELICS[id];
+              return `<span class="relic-badge" title="${r.name}: ${r.desc}">${r.icon} ${r.name}</span>`;
+            })
+            .join('');
 
-  private buildCombatHudHtml(): string {
-    const hpPct = Math.max(0, (this.engine.hp / this.engine.maxHp) * 100);
-    const xpPct = Math.min(100, (this.engine.xp / this.engine.xpToNext) * 100);
-    const waveLabel = this.engine.isEndless
-      ? `ENDLESS WAVE ${this.engine.wave}`
-      : `WAVE ${this.engine.wave} / ${MAX_STORY_WAVE}`;
-
-    return `
-      <div class="hud-top">
-        <div class="hud-card hud-stats">
-          <div class="bar-row">
-            <span id="hp-text" style="min-width:84px;color:#fda4af;">HP ${Math.ceil(this.engine.hp)}/${this.engine.maxHp}</span>
-            <div class="bar-track"><div id="hp-fill" class="bar-fill-hp" style="width:${hpPct}%"></div></div>
-          </div>
-          <div class="bar-row">
-            <span id="xp-text" style="min-width:46px;color:#7dd3fc;">Lv.${this.engine.level}</span>
-            <div class="bar-track"><div id="xp-fill" class="bar-fill-xp" style="width:${xpPct}%"></div></div>
-          </div>
-          <div id="relic-strip" class="relic-strip">${this.buildRelicStripHtml()}</div>
-        </div>
-
-        <div class="hud-card hud-wave">
-          <div class="wave-title">${waveLabel}</div>
-          <div id="wave-timer" class="wave-timer">${Math.ceil(this.engine.waveTimer)}s</div>
-          <div id="wave-kills" class="wave-kills">撃破 ${this.engine.stats.kills}</div>
-        </div>
-
-        <div class="hud-actions interactive">
-          <div id="hud-gold" class="gold-pill">🪙 ${this.engine.gold}G</div>
-          <button id="btn-guide" class="btn-icon" title="役・効果一覧 [H]">📖 役一覧 [H]</button>
-          <button id="btn-mute" class="btn-icon" title="音量切替">${sfx.muted ? '🔇' : '🔊'}</button>
-          <button id="btn-pause" class="btn-icon" title="一時停止 [Esc]">⏸</button>
-        </div>
-      </div>
-
-      <div id="hud-bottom-slot" class="hud-bottom">
-        ${this.buildBottomTrayInnerHtml()}
-      </div>
-    `;
-  }
-
-  private buildBottomTrayInnerHtml(): string {
-    const ev = this.engine.lastHandEval;
-    const isBurst = this.engine.rollStep === 3 && this.engine.handBannerTimer > 0;
-    const handColor = ev ? HANDS[ev.handId].color : '#94a3b8';
-    const handText = ev
-      ? `${ev.isPinzoro ? '🔴 ピンゾロ ' : ''}${ev.handName} (Lv.${this.engine.handLevels[ev.handId]})`
-      : 'ロール待機中...';
-    const multText = ev ? `×${ev.totalMult}` : '';
-
-    const diceButtons = this.engine.dice
-      .map((die, idx) => {
-        const face = getActiveFace(die);
-        const rolling = die.rollAnim > 0;
-        const faceHtml = renderDieFaceHtml(face, {
-          locked: die.locked,
-          rolling,
-          displayValue: rolling ? die.tumbleValue : face.value,
-        });
-        return `
-          <button class="die-slot interactive" data-die-idx="${idx}" title="クリックまたは [${idx + 1}] でロック切替">
-            ${faceHtml}
-            <span class="die-key-hint">[${idx + 1}]</span>
-          </button>
-        `;
-      })
-      .join('');
-
-    const lockedCount = this.engine.dice.filter((d) => d.locked).length;
-    const maxLocks = this.engine.getEffectiveMaxLocks();
-
-    return `
-      <div class="hand-banner ${isBurst ? 'burst' : ''}" style="border-color:${handColor}">
-        <div class="step-dots">
-          <span class="step-pip ${this.engine.rollStep === 1 ? 'active' : ''}">1投</span>
-          <span class="step-pip ${this.engine.rollStep === 2 ? 'active' : ''}">2投</span>
-          <span class="step-pip final ${this.engine.rollStep === 3 ? 'active' : ''}">🔥 3投発動</span>
-        </div>
-        <span style="color:${handColor};">${handText}</span>
-        ${multText ? `<span style="color:#fef08a;font-size:15px;">${multText}</span>` : ''}
-      </div>
-
-      <div class="dice-tray interactive">
-        <div class="roll-progress-track">
-          <div id="roll-bar-fill" class="roll-progress-fill"></div>
-        </div>
-        <div class="dice-row">${diceButtons}</div>
-        <div class="tray-controls">
-          <button id="btn-autohold" class="pill-toggle ${this.engine.autoHoldEnabled ? 'on' : ''}">
-            [Q] 自動スマートロック: ${this.engine.autoHoldEnabled ? 'ON' : 'OFF'} (ロック ${lockedCount}/${maxLocks})
-          </button>
-          <button id="btn-dash" class="dash-pill">[Space] 回避ダッシュ＆即ロール</button>
-          <span class="move-hint" style="color:var(--muted);">WASD / ドラッグ移動</span>
-        </div>
-      </div>
-    `;
-  }
-
-  private buildLevelUpModalHtml(): string {
-    const cards = this.engine.levelUpChoices
-      .map(
-        (perk, i) => `
-        <button class="perk-card interactive" data-perk="${perk.id}">
-          <div style="font-size:28px;margin-bottom:8px;">${perk.icon}</div>
-          <div style="font-size:16px;font-weight:900;color:${perk.color};margin-bottom:6px;">[${i + 1}] ${perk.name}</div>
-          <div style="font-size:13px;color:#cbd5e1;line-height:1.45;">${perk.desc}</div>
-        </button>
-      `
-      )
-      .join('');
-
-    return `
-      <div class="overlay interactive">
-        <div class="modal-box narrow">
-          <h2 style="color:var(--gold);text-align:center;font-size:24px;">⬆️ LEVEL UP! (Lv.${this.engine.level})</h2>
-          <p style="text-align:center;color:var(--muted);font-size:13px;margin:6px 0 0;">強化を1つ選択してください</p>
-          <div class="perk-grid">${cards}</div>
-        </div>
-      </div>
-    `;
-  }
-
-  private renderShop(): void {
-    const pendingItem = this.engine.shopOffers.find(
-      (i) => i.uid === this.engine.pendingShopItemUid && !i.sold
+    const totalBonusPct = Math.round(
+      (this.engine.forgeAtkBonus +
+        (this.engine.meta.upgrades.attack_power ?? 0) * 0.12 +
+        this.engine.chaliceStacks * 0.01) *
+        100
     );
-    const isStamping = Boolean(pendingItem);
 
-    const dist = computeDeckDistribution(this.engine.dice);
-    const distHtml = ([1, 2, 3, 4, 5, 6] as FaceValue[])
-      .map(
-        (v) =>
-          `<span class="dist-chip">出目${v}: <strong>${dist.valueCounts[v]}</strong>/${dist.totalFaces}</span>`
-      )
-      .join('') +
-      (dist.wildCount > 0
-        ? `<span class="dist-chip" style="border-color:#a855f7;color:#e9d5ff;">★ワイルド: ${dist.wildCount}</span>`
-        : '');
+    this.relicBarEl.innerHTML = `
+      <div class="relic-icons">${relicHtml}</div>
+      <div style="color:#4ade80;font-weight:800;white-space:nowrap;">鍛冶ATK +${totalBonusPct}%</div>
+    `;
+  }
 
-    const diceRowsHtml = this.engine.dice
-      .map((die, dIdx) => {
-        const facesHtml = die.faces
-          .map((face, fIdx) => {
-            const modDef = FACE_MODS[face.mod];
-            return `
-              <button
-                class="forge-face-btn ${isStamping ? 'targetable' : ''}"
-                data-forge-die="${dIdx}"
-                data-forge-face="${fIdx}"
-                title="出目${face.value} / ${modDef.name}: ${modDef.desc}"
-              >
-                ${renderDieFaceHtml(face, { small: true })}
-              </button>
-            `;
-          })
-          .join('');
+  private renderWorkbench(): void {
+    // 1. Deck Slots
+    const deckCardsHtml = this.engine.deck
+      .map((card, idx) => {
+        const isSelected =
+          this.selection?.type === 'deck' && this.selection.slot === idx;
 
-        return `
-          <div class="forge-die-row">
-            <span class="forge-die-label">ダイス#${dIdx + 1}</span>
-            <div class="forge-faces">${facesHtml}</div>
-          </div>
-        `;
-      })
-      .join('');
+        if (!card) {
+          return `
+            <button class="deck-slot empty ${isSelected ? 'selected' : ''}" data-deck-slot="${idx}">
+              <span>枠 #${idx + 1}<br/>空きスロット</span>
+            </button>
+          `;
+        }
 
-    const shopCardsHtml = this.engine.shopOffers
-      .map((item) => {
-        const canAfford = this.engine.gold >= item.cost;
-        const isPending = this.engine.pendingShopItemUid === item.uid;
-        const kindLabel =
-          item.kind === 'face_value'
-            ? '出目書き換え'
-            : item.kind === 'face_mod'
-              ? '特殊効果スタンプ'
-              : item.kind === 'hand_level'
-                ? '役レベルアップ'
-                : 'ルール破壊レリック';
+        const def = CARDS[card.cardId];
+        const tagInfo = TAG_LABELS[def.tag];
+        const canEvo = Boolean(this.engine.getAvailableEvolution(idx));
+        const canMerge = Boolean(this.engine.canStarMergeDeckCard(idx));
+        const starsStr = '★'.repeat(card.stars);
+
+        const socketsHtml = Array.from({ length: MAX_SOCKETS_PER_CARD }, (_, sIdx) => {
+          const cId = card.cores[sIdx];
+          if (!cId) return '<span class="core-pip empty-socket">◇</span>';
+          const cDef = MOD_CORES[cId];
+          return `<span class="core-pip" style="border-color:${cDef.color}">${cDef.icon}${cDef.shortName}</span>`;
+        }).join('');
+
+        let alertPill = '';
+        if (canEvo) {
+          alertPill = '<span class="alert-pill evo">✨進化可!</span>';
+        } else if (canMerge) {
+          alertPill = '<span class="alert-pill">⬆️★強化!</span>';
+        }
+
+        const cdPct = Math.max(
+          0,
+          Math.min(100, ((card.cdTotal - card.cdRemaining) / card.cdTotal) * 100)
+        );
 
         return `
           <button
-            class="shop-card interactive ${item.sold ? 'sold' : ''} ${isPending ? 'pending' : ''}"
-            data-shop-uid="${item.uid}"
-            ${item.sold || !canAfford ? 'disabled' : ''}
+            class="deck-slot ${def.isEvolved ? 'mythic' : ''} ${isSelected ? 'selected' : ''}"
+            data-deck-slot="${idx}"
           >
-            <div>
-              <div class="shop-card-type">${kindLabel}</div>
-              <div class="shop-card-title">${item.title}</div>
-              <div class="shop-card-desc">${item.desc}</div>
+            ${alertPill}
+            <div class="slot-top">
+              <span style="color:${tagInfo.color};font-weight:800;">#${idx + 1} ${tagInfo.label}</span>
+              <span class="slot-stars">${starsStr}</span>
             </div>
-            <div class="shop-card-price">${item.sold ? 'SOLD OUT' : isPending ? '▶ ダイス面をクリック' : `🪙 ${item.cost}G`}</div>
+            <div class="slot-main">
+              <span class="slot-icon">${def.icon}</span>
+              <span class="slot-name">${def.name}</span>
+            </div>
+            <div class="slot-cores">${socketsHtml}</div>
+            <div class="cd-track">
+              <div class="cd-fill" data-cd-slot="${idx}" style="width:${cdPct}%;background:${def.color}"></div>
+            </div>
           </button>
         `;
       })
       .join('');
 
-    const handSummaryRows = HAND_ORDER.map((id) => {
-      const def = HANDS[id];
-      const lv = this.engine.handLevels[id];
-      const mult = (def.baseMult + (lv - 1) * def.levelMultGain).toFixed(2);
-      return `
-        <tr>
-          <td style="color:${def.color};font-weight:800;">${def.name}</td>
-          <td>Lv.${lv}</td>
-          <td>×${mult}</td>
-        </tr>
-      `;
+    // 2. Inspector Panel
+    const inspectorHtml = this.buildInspectorHtml();
+
+    // 3. Loot Bag Grid (8 slots)
+    const lootTilesHtml = Array.from({ length: MAX_LOOT_BAG }, (_, idx) => {
+      const item = this.engine.lootBag[idx];
+      if (!item) {
+        return `<div class="loot-tile empty"><span style="font-size:11px;">空き</span></div>`;
+      }
+
+      const isSelected =
+        this.selection?.type === 'loot' && this.selection.uid === item.uid;
+
+      if (item.kind === 'card') {
+        const def = CARDS[item.card.cardId];
+        const matchesDeck = this.engine.deck.some(
+          (d) => d && d.cardId === item.card.cardId && d.stars < 3
+        );
+        return `
+          <button class="loot-tile ${isSelected ? 'selected' : ''}" data-loot-uid="${item.uid}">
+            ${matchesDeck ? '<span class="alert-pill">★合成</span>' : ''}
+            <span style="font-size:22px;">${def.icon}</span>
+            <span class="loot-name" style="color:${def.color}">${def.name}</span>
+          </button>
+        `;
+      } else {
+        const cDef = MOD_CORES[item.coreId];
+        const triggersEvo = this.engine.deck.some((d) =>
+          d
+            ? EVOLUTION_RECIPES.some(
+                (r) => r.baseCardId === d.cardId && r.requiredCoreId === item.coreId
+              )
+            : false
+        );
+        return `
+          <button class="loot-tile ${isSelected ? 'selected' : ''}" data-loot-uid="${item.uid}">
+            ${triggersEvo ? '<span class="alert-pill evo">✨進化核</span>' : ''}
+            <span style="font-size:20px;">${cDef.icon}</span>
+            <span class="loot-name" style="color:${cDef.color}">${cDef.name}</span>
+          </button>
+        `;
+      }
     }).join('');
 
-    const stampBanner = pendingItem
-      ? `<div class="stamp-banner">⚡「${pendingItem.title}」を適用中 — 左下の書き換えたいダイス面を1つクリックしてください（再クリックでキャンセル）</div>`
-      : '';
-
-    this.root.innerHTML = `
-      <div class="overlay interactive">
-        <div class="modal-box">
-          <div class="shop-header">
-            <div>
-              <h2 style="color:var(--gold);font-size:22px;">🎲 イカサマ工房 & ショップ (WAVE ${this.engine.wave} クリア!)</h2>
-              <div style="font-size:12px;color:var(--muted);margin-top:2px;">
-                HP ${Math.ceil(this.engine.hp)}/${this.engine.maxHp} | ロック枠 ${this.engine.getEffectiveMaxLocks()} | 所持レリック ${this.engine.relics.size}個
-              </div>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <div class="gold-pill">🪙 ${this.engine.gold}G</div>
-              <button id="btn-shop-heal" class="btn-secondary" ${this.engine.gold < 6 || this.engine.hp >= this.engine.maxHp ? 'disabled' : ''}>
-                ❤️ HP+30回復 (6G)
-              </button>
-              <button id="btn-shop-reroll" class="btn-secondary" ${this.engine.gold < this.engine.shopRerollCost ? 'disabled' : ''}>
-                🔄 品揃え更新 (${this.engine.shopRerollCost}G)
-              </button>
-              <button id="btn-next-wave" class="btn-primary">
-                WAVE ${this.engine.wave + 1} へ出撃 ▶
-              </button>
-            </div>
-          </div>
-
-          ${stampBanner}
-
-          <div class="shop-layout">
-            <div>
-              <h3 style="font-size:14px;color:var(--cyan);margin-bottom:8px;">
-                マイダイス一覧（全${this.engine.dice.length}個 × 6面）
-              </h3>
-              <div class="forge-dice-list">${diceRowsHtml}</div>
-              <div class="dist-bar">${distHtml}</div>
-
-              <h3 style="font-size:13px;color:var(--muted);margin:14px 0 4px;">現在の役レベル</h3>
-              <table class="hand-table">
-                <thead><tr><th>役</th><th>Lv</th><th>基礎倍率</th></tr></thead>
-                <tbody>${handSummaryRows}</tbody>
-              </table>
-            </div>
-
-            <div>
-              <h3 style="font-size:14px;color:var(--gold);margin-bottom:8px;">魔改造ショップ</h3>
-              <div class="shop-grid">${shopCardsHtml}</div>
-
-              <div style="margin-top:14px;">
-                <h3 style="font-size:13px;color:var(--muted);margin-bottom:6px;">所持レリック</h3>
-                <div style="display:flex;flex-direction:column;gap:6px;">
-                  ${
-                    this.engine.relics.size === 0
-                      ? '<span style="font-size:12px;color:var(--muted);">まだレリックを所持していません</span>'
-                      : Array.from(this.engine.relics)
-                          .map((id) => {
-                            const r = RELICS[id];
-                            return `<div style="font-size:12px;background:rgba(15,23,42,0.85);padding:6px 10px;border-radius:8px;border:1px solid rgba(250,204,21,0.2);"><strong>${r.icon} ${r.name}</strong> — <span style="color:#cbd5e1;">${r.desc}</span></div>`;
-                          })
-                          .join('')
-                  }
-                </div>
-              </div>
-            </div>
-          </div>
+    this.workbenchEl.innerHTML = `
+      <div>
+        <div class="section-title">
+          <span>⚡ アクティブ・デッキ（左→右の順で隣り合う連鎖が発動）</span>
+          <span>タップで詳細・合成・並び替え</span>
         </div>
+        <div class="deck-grid">${deckCardsHtml}</div>
+      </div>
+
+      ${inspectorHtml}
+
+      <div>
+        <div class="section-title">
+          <span>🎒 戦利品バッグ (${this.engine.lootBag.length}/${MAX_LOOT_BAG})</span>
+          <span>不要品は🔨分解で永続ATK強化＆HP回復！</span>
+        </div>
+        <div class="loot-grid">${lootTilesHtml}</div>
       </div>
     `;
 
-    this.root.querySelector('#btn-shop-heal')?.addEventListener('click', () => {
-      this.engine.buyShopHeal();
-    });
-    this.root.querySelector('#btn-shop-reroll')?.addEventListener('click', () => {
-      this.engine.rerollShop();
-    });
-    this.root.querySelector('#btn-next-wave')?.addEventListener('click', () => {
-      this.engine.continueNextWaveFromShop();
-    });
+    // Cache live cooldown bar elements
+    this.cdFillEls = this.engine.deck.map((_, i) =>
+      this.workbenchEl.querySelector(`[data-cd-slot="${i}"]`)
+    );
+    this.deckSlotEls = this.engine.deck.map((_, i) =>
+      this.workbenchEl.querySelector(`[data-deck-slot="${i}"]`)
+    );
 
-    this.root.querySelectorAll('[data-shop-uid]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const uid = el.getAttribute('data-shop-uid');
-        if (uid) this.engine.selectShopItem(uid);
-      });
-    });
-
-    this.root.querySelectorAll('[data-forge-die]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const dIdx = Number(el.getAttribute('data-forge-die'));
-        const fIdx = Number(el.getAttribute('data-forge-face'));
-        this.engine.applyPendingStampToFace(dIdx, fIdx);
-      });
-    });
+    this.bindWorkbenchEvents();
   }
 
-  private buildGuideModalHtml(): string {
-    const rows = HAND_ORDER.map((id) => {
-      const def = HANDS[id];
-      const lv = this.engine.handLevels[id];
-      const dmg = def.baseDamage + (lv - 1) * def.levelDmgGain;
-      const mult = (def.baseMult + (lv - 1) * def.levelMultGain).toFixed(2);
+  private buildInspectorHtml(): string {
+    if (!this.selection) {
       return `
-        <tr>
-          <td style="color:${def.color};font-weight:900;">${def.name}</td>
-          <td>${def.shortDesc}</td>
-          <td>Lv.${lv}</td>
-          <td>${dmg} × ${mult}</td>
-          <td style="color:#cbd5e1;">${def.attackDesc}</td>
-        </tr>
+        <div class="inspector-card" style="opacity:0.8;">
+          <div class="inspector-desc" style="color:var(--muted);">
+            💡 上の<strong>デッキ枠</strong>または下の<strong>戦利品</strong>をタップすると、装備・コア装着・★合成・✨神話進化ができます。
+          </div>
+        </div>
       `;
-    }).join('');
+    }
 
-    const modRows = (Object.keys(FACE_MODS) as FaceMod[])
-      .filter((m) => m !== 'none')
-      .map((m) => {
-        const def = FACE_MODS[m];
-        return `<div style="font-size:12px;margin-bottom:4px;"><strong style="color:${def.color};">${def.name}</strong>: ${def.desc}</div>`;
-      })
-      .join('');
-
-    return `
-      <div class="overlay interactive">
-        <div class="modal-box">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-            <h2 style="color:var(--gold);">📖 役＆特殊面ガイド</h2>
-            <button id="btn-close-guide" class="btn-secondary">閉じる [H / Esc]</button>
+    if (this.selection.type === 'deck') {
+      const slot = this.selection.slot;
+      const card = this.engine.deck[slot];
+      if (!card) {
+        return `
+          <div class="inspector-card">
+            <div class="inspector-desc">空きスロット #${slot + 1} — 下の戦利品バッグからカードを選んで装備できます。</div>
           </div>
-          <table class="hand-table">
-            <thead>
-              <tr><th>役名</th><th>条件</th><th>Lv</th><th>威力×倍率</th><th>発動する必殺技</th></tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-          <h3 style="margin:16px 0 8px;font-size:14px;color:var(--cyan);">特殊ダイス面</h3>
-          ${modRows}
-        </div>
-      </div>
-    `;
-  }
+        `;
+      }
 
-  private buildPausedModalHtml(): string {
-    return `
-      <div class="overlay interactive">
-        <div class="modal-box narrow" style="text-align:center;">
-          <h2 style="color:var(--gold);margin-bottom:16px;">⏸ PAUSE</h2>
-          <div style="display:flex;justify-content:center;gap:12px;">
-            <button id="btn-resume" class="btn-primary">再開する [Esc]</button>
-            <button id="btn-quit" class="btn-secondary">タイトルへ戻る</button>
+      const def = CARDS[card.cardId];
+      const evoRecipe = this.engine.getAvailableEvolution(slot);
+      const canMerge = Boolean(this.engine.canStarMergeDeckCard(slot));
+
+      // Quick core attach buttons from lootBag
+      const bagCores = this.engine.lootBag.filter((i) => i.kind === 'core');
+      const attachCoreBtns = bagCores
+        .map((i) => {
+          if (i.kind !== 'core') return '';
+          const cDef = MOD_CORES[i.coreId];
+          return `<button class="btn-act cyan" data-attach-core="${i.uid}">${cDef.icon}${cDef.shortName}を装着</button>`;
+        })
+        .join('');
+
+      const detachBtns = card.cores
+        .map((cId, cIdx) => {
+          const cDef = MOD_CORES[cId];
+          return `<button class="btn-act" data-detach-core="${cIdx}">${cDef.icon}${cDef.shortName}を外す</button>`;
+        })
+        .join('');
+
+      return `
+        <div class="inspector-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong style="font-size:14px;color:${def.color};">
+              ${def.icon} ${def.name} ${'★'.repeat(card.stars)} (CD ${card.cdTotal}s)
+            </strong>
+            ${card.buffNextMult > 1 ? `<span style="font-size:11px;color:var(--gold);font-weight:900;">次回威力 ×${card.buffNextMult}</span>` : ''}
           </div>
-        </div>
-      </div>
-    `;
-  }
-
-  private buildResultModalHtml(isVictory: boolean): string {
-    const topHandEntry = Object.entries(this.engine.stats.handCounts).sort(
-      (a, b) => b[1] - a[1]
-    )[0];
-    const topHandName = topHandEntry
-      ? `${HANDS[topHandEntry[0] as keyof typeof HANDS].name} (${topHandEntry[1]}回)`
-      : '-';
-
-    return `
-      <div class="overlay interactive">
-        <div class="modal-box narrow" style="text-align:center;">
-          <h2 style="font-size:32px;color:${isVictory ? '#facc15' : '#fb7185'};margin-bottom:6px;">
-            ${isVictory ? '🏆 VICTORY!! WAVE 10 制覇！' : '💀 GAME OVER'}
-          </h2>
-          <p style="color:var(--muted);font-size:13px;margin:0 0 18px;">
-            ${isVictory ? '運命のルーレット魔王を撃破しました！エンドレスモードでさらなるインフレを目指せます。' : `WAVE ${this.engine.wave} で力尽きました。`}
-          </p>
-
-          <div class="rules-strip" style="text-align:left;">
-            <div class="rule-card"><strong>到達WAVE</strong>${this.engine.wave} (Lv.${this.engine.level})</div>
-            <div class="rule-card"><strong>総撃破数</strong>${this.engine.stats.kills} 体</div>
-            <div class="rule-card"><strong>最大単発ダメージ</strong>${this.engine.stats.biggestHit}</div>
-            <div class="rule-card"><strong>最多成立役</strong>${topHandName}</div>
-          </div>
-
-          <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin-top:16px;">
-            ${isVictory ? '<button id="btn-endless" class="btn-primary">🔥 エンドレスモードへ (Wave 11+)</button>' : ''}
-            <button id="btn-restart" class="${isVictory ? 'btn-secondary' : 'btn-primary'}">タイトルに戻る</button>
+          <div class="inspector-desc">${def.desc}</div>
+          ${def.chainDesc ? `<div class="inspector-chain">${def.chainDesc}</div>` : ''}
+          <div class="action-row">
+            ${
+              evoRecipe
+                ? `<button id="btn-do-evolve" class="btn-act gold">✨『${CARDS[evoRecipe.resultCardId].name}』へ神話進化！</button>`
+                : ''
+            }
+            ${
+              canMerge
+                ? `<button id="btn-do-merge" class="btn-act gold">⬆️ 同名カードを合成して ★${card.stars + 1} へ強化！</button>`
+                : ''
+            }
+            <button id="btn-move-left" class="btn-act" ${slot === 0 ? 'disabled' : ''}>◀ 左へ</button>
+            <button id="btn-move-right" class="btn-act" ${slot >= this.engine.deck.length - 1 ? 'disabled' : ''}>右へ ▶</button>
+            ${attachCoreBtns}
+            ${detachBtns}
+            <button id="btn-unequip" class="btn-act" ${this.engine.lootBag.length >= MAX_LOOT_BAG ? 'disabled' : ''}>バッグへ戻す</button>
           </div>
         </div>
-      </div>
-    `;
+      `;
+    }
+
+    // Loot item selected
+    const selUid = this.selection.uid;
+    const item = this.engine.lootBag.find((i) => i.uid === selUid);
+    if (!item) return '';
+
+    if (item.kind === 'card') {
+      const def = CARDS[item.card.cardId];
+      const mergeSlot = this.engine.deck.findIndex(
+        (d) => d && d.cardId === item.card.cardId && d.stars < 3
+      );
+      const hasEmptySlot = this.engine.deck.some((d) => d === null);
+
+      const swapBtns = !hasEmptySlot
+        ? this.engine.deck
+            .map((d, idx) => {
+              const curName = d ? CARDS[d.cardId].icon : '空';
+              return `<button class="btn-act" data-equip-slot="${idx}">枠#${idx + 1}(${curName})と入替</button>`;
+            })
+            .join('')
+        : '';
+
+      return `
+        <div class="inspector-card">
+          <strong style="font-size:14px;color:${def.color};">🎁 戦利品カード：${def.icon} ${def.name} (CD ${def.cooldown}s)</strong>
+          <div class="inspector-desc">${def.desc}</div>
+          ${def.chainDesc ? `<div class="inspector-chain">${def.chainDesc}</div>` : ''}
+          <div class="action-row">
+            ${
+              mergeSlot !== -1
+                ? `<button class="btn-act gold" data-merge-into="${mergeSlot}">⬆️ 枠#${mergeSlot + 1}に重ねて★ランク強化！</button>`
+                : ''
+            }
+            ${
+              hasEmptySlot
+                ? `<button id="btn-equip-empty" class="btn-act cyan">⚡ 空き枠に装備する</button>`
+                : swapBtns
+            }
+            <button id="btn-salvage-loot" class="btn-act salvage">🔨 分解して鍛冶強化 (+ATK & HP回復)</button>
+          </div>
+        </div>
+      `;
+    } else {
+      const cDef = MOD_CORES[item.coreId];
+      const recipeHint = EVOLUTION_RECIPES.find((r) => r.requiredCoreId === item.coreId);
+
+      const slotBtns = this.engine.deck
+        .map((d, idx) => {
+          if (!d) return '';
+          const dDef = CARDS[d.cardId];
+          const isEvoMatch = EVOLUTION_RECIPES.some(
+            (r) => r.baseCardId === d.cardId && r.requiredCoreId === item.coreId
+          );
+          return `
+            <button class="btn-act ${isEvoMatch ? 'gold' : 'cyan'}" data-socket-slot="${idx}">
+              枠#${idx + 1} ${dDef.icon}${dDef.name} に装着${isEvoMatch ? ' (✨進化可!)' : ''}
+            </button>
+          `;
+        })
+        .join('');
+
+      return `
+        <div class="inspector-card">
+          <strong style="font-size:14px;color:${cDef.color};">💎 改造コア：${cDef.icon} ${cDef.name}</strong>
+          <div class="inspector-desc">${cDef.desc}</div>
+          ${recipeHint ? `<div class="inspector-chain">【進化レシピ】${recipeHint.hint}</div>` : ''}
+          <div class="action-row">
+            ${slotBtns || '<span style="font-size:12px;color:var(--muted);">装着できるカードがデッキにありません</span>'}
+            <button id="btn-salvage-loot" class="btn-act salvage">🔨 分解して鍛冶強化 (+ATK & HP回復)</button>
+          </div>
+        </div>
+      `;
+    }
   }
 
-  private bindDynamicEvents(): void {
-    this.root.querySelector('#btn-guide')?.addEventListener('click', () => {
-      this.showGuideModal = true;
-      if (this.engine.phase === 'combat') this.engine.phase = 'paused';
-      this.syncUI();
-    });
-
-    this.root.querySelector('#btn-close-guide')?.addEventListener('click', () => {
-      this.showGuideModal = false;
-      if (this.engine.phase === 'paused') this.engine.phase = 'combat';
-      this.syncUI();
-    });
-
-    this.root.querySelector('#btn-mute')?.addEventListener('click', () => {
-      sfx.muted = !sfx.muted;
-      this.renderFull();
-    });
-
-    this.root.querySelector('#btn-pause')?.addEventListener('click', () => {
-      this.engine.togglePause();
-    });
-
-    this.root.querySelector('#btn-resume')?.addEventListener('click', () => {
-      this.engine.togglePause();
-    });
-
-    this.root.querySelector('#btn-quit')?.addEventListener('click', () => {
-      this.engine.phase = 'title';
-      this.syncUI();
-    });
-
-    this.root.querySelector('#btn-endless')?.addEventListener('click', () => {
-      this.engine.continueEndlessMode();
-    });
-
-    this.root.querySelector('#btn-restart')?.addEventListener('click', () => {
-      this.engine.phase = 'title';
-      this.syncUI();
-    });
-
-    this.root.querySelectorAll('[data-perk]').forEach((el) => {
+  private bindWorkbenchEvents(): void {
+    this.workbenchEl.querySelectorAll('[data-deck-slot]').forEach((el) => {
       el.addEventListener('click', () => {
-        const id = el.getAttribute('data-perk');
-        if (id) this.engine.chooseLevelUpPerk(id);
+        const slot = Number(el.getAttribute('data-deck-slot'));
+        this.selection = { type: 'deck', slot };
+        this.renderWorkbench();
       });
     });
 
-    this.bindCombatTrayEvents();
-  }
-
-  private bindCombatTrayEvents(): void {
-    this.root.querySelectorAll('[data-die-idx]').forEach((el) => {
+    this.workbenchEl.querySelectorAll('[data-loot-uid]').forEach((el) => {
       el.addEventListener('click', () => {
-        const idx = Number(el.getAttribute('data-die-idx'));
-        this.engine.toggleLock(idx);
+        const uid = el.getAttribute('data-loot-uid')!;
+        this.selection = { type: 'loot', uid };
+        this.renderWorkbench();
       });
     });
 
-    this.root.querySelector('#btn-autohold')?.addEventListener('click', () => {
-      this.engine.toggleAutoHold();
-    });
+    if (this.selection?.type === 'deck') {
+      const slot = this.selection.slot;
 
-    this.root.querySelector('#btn-dash')?.addEventListener('click', () => {
-      this.engine.triggerDash();
-    });
+      this.workbenchEl.querySelector('#btn-do-evolve')?.addEventListener('click', () => {
+        this.engine.evolveDeckCard(slot);
+      });
+
+      this.workbenchEl.querySelector('#btn-do-merge')?.addEventListener('click', () => {
+        this.engine.starMergeDeckCard(slot);
+      });
+
+      this.workbenchEl.querySelector('#btn-move-left')?.addEventListener('click', () => {
+        if (this.engine.swapDeckSlots(slot, slot - 1)) {
+          this.selection = { type: 'deck', slot: slot - 1 };
+          this.renderWorkbench();
+        }
+      });
+
+      this.workbenchEl.querySelector('#btn-move-right')?.addEventListener('click', () => {
+        if (this.engine.swapDeckSlots(slot, slot + 1)) {
+          this.selection = { type: 'deck', slot: slot + 1 };
+          this.renderWorkbench();
+        }
+      });
+
+      this.workbenchEl.querySelectorAll('[data-attach-core]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const uid = el.getAttribute('data-attach-core')!;
+          this.engine.socketCoreToDeckCard(uid, slot);
+        });
+      });
+
+      this.workbenchEl.querySelectorAll('[data-detach-core]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const cIdx = Number(el.getAttribute('data-detach-core'));
+          this.engine.unsocketCoreFromDeckCard(slot, cIdx);
+        });
+      });
+
+      this.workbenchEl.querySelector('#btn-unequip')?.addEventListener('click', () => {
+        this.engine.unequipDeckCard(slot);
+      });
+    } else if (this.selection?.type === 'loot') {
+      const uid = this.selection.uid;
+
+      this.workbenchEl.querySelector('#btn-equip-empty')?.addEventListener('click', () => {
+        const emptyIdx = this.engine.deck.findIndex((d) => d === null);
+        if (this.engine.equipLootCard(uid, emptyIdx >= 0 ? emptyIdx : undefined)) {
+          this.selection = emptyIdx >= 0 ? { type: 'deck', slot: emptyIdx } : null;
+          this.renderWorkbench();
+        }
+      });
+
+      this.workbenchEl.querySelectorAll('[data-equip-slot]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const slot = Number(el.getAttribute('data-equip-slot'));
+          if (this.engine.equipLootCard(uid, slot)) {
+            this.selection = { type: 'deck', slot };
+            this.renderWorkbench();
+          }
+        });
+      });
+
+      this.workbenchEl.querySelectorAll('[data-merge-into]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const slot = Number(el.getAttribute('data-merge-into'));
+          if (this.engine.starMergeDeckCard(slot)) {
+            this.selection = { type: 'deck', slot };
+            this.renderWorkbench();
+          }
+        });
+      });
+
+      this.workbenchEl.querySelectorAll('[data-socket-slot]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const slot = Number(el.getAttribute('data-socket-slot'));
+          if (this.engine.socketCoreToDeckCard(uid, slot)) {
+            this.selection = { type: 'deck', slot };
+            this.renderWorkbench();
+          }
+        });
+      });
+
+      this.workbenchEl.querySelector('#btn-salvage-loot')?.addEventListener('click', () => {
+        this.selection = null;
+        this.engine.salvageLootItem(uid);
+      });
+    }
+  }
+
+  private renderModals(): void {
+    if (this.showGuideModal) {
+      const recipeRows = EVOLUTION_RECIPES.map((r) => {
+        const base = CARDS[r.baseCardId];
+        const core = MOD_CORES[r.requiredCoreId];
+        const res = CARDS[r.resultCardId];
+        const unlocked = this.engine.meta.discoveredCards.includes(r.resultCardId);
+        return `
+          <div style="background:var(--panel-alt);border:1px solid var(--border);border-radius:10px;padding:9px 11px;margin-bottom:7px;">
+            <div style="font-size:13px;font-weight:900;color:${unlocked ? '#fde047' : '#e2e8f0'};">
+              ${base.icon} ${base.name} ＋ ${core.icon} ${core.name} ➔ ✨ ${res.icon} ${res.name}
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${res.desc} / ${res.chainDesc ?? ''}</div>
+          </div>
+        `;
+      }).join('');
+
+      this.modalRootEl.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal-sheet">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+              <h3 style="margin:0;color:var(--gold);">📖 神話進化レシピ＆遊び方</h3>
+              <button id="btn-close-modal" class="ctrl-btn">閉じる ✕</button>
+            </div>
+            <p style="font-size:12px;color:#cbd5e1;line-height:1.5;margin:0 0 12px;">
+              ・<strong>同名カード</strong>をバッグから重ねると <strong>★2 → ★3</strong> へ威力強化！<br/>
+              ・下の組み合わせの<strong>ベースカード＋対応コア</strong>が揃うと、<strong>✨神話進化</strong>ボタンが出現します。
+            </p>
+            ${recipeRows}
+          </div>
+        </div>
+      `;
+
+      this.modalRootEl.querySelector('#btn-close-modal')?.addEventListener('click', () => {
+        this.showGuideModal = false;
+        this.renderModals();
+      });
+      return;
+    }
+
+    if (this.engine.phase === 'boss_relic') {
+      const picksHtml = this.engine.relicChoices
+        .map((rId) => {
+          const r = RELICS[rId];
+          return `
+            <button class="relic-pick-btn" data-pick-relic="${r.id}">
+              <div style="font-size:15px;font-weight:900;color:var(--gold);margin-bottom:4px;">${r.icon} ${r.name}</div>
+              <div style="font-size:12px;color:#cbd5e1;line-height:1.4;">${r.desc}</div>
+            </button>
+          `;
+        })
+        .join('');
+
+      this.modalRootEl.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal-sheet">
+            <h3 style="margin:0;color:var(--gold);text-align:center;font-size:20px;">👑 ボス撃破！遺物を1つ選択</h3>
+            <p style="text-align:center;font-size:12px;color:var(--muted);margin:6px 0 0;">選択するとHPも35%回復し、さらなる深淵へ進みます</p>
+            <div class="relic-pick-grid">${picksHtml}</div>
+          </div>
+        </div>
+      `;
+
+      this.modalRootEl.querySelectorAll('[data-pick-relic]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const id = el.getAttribute('data-pick-relic') as RelicId;
+          this.engine.chooseBossRelic(id);
+        });
+      });
+      return;
+    }
+
+    if (this.engine.phase === 'gameover') {
+      const reached = Math.floor(this.engine.distance);
+      const beatLast =
+        this.engine.prevLastDistance > 0 && reached > this.engine.prevLastDistance;
+
+      this.modalRootEl.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal-sheet" style="text-align:center;">
+            <h2 style="margin:0;color:${beatLast ? '#facc15' : '#38bdf8'};font-size:24px;">
+              ${beatLast ? '🎉 前回記録突破！遠征完了' : '⚔️ 遠征帰還'}
+            </h2>
+            <p style="font-size:12.5px;color:var(--muted);margin:6px 0 14px;">
+              持ち帰ったソウル結晶💎で聖堂を強化し、次のチャレンジでさらに先へ進みましょう！
+            </p>
+
+            <div class="record-strip">
+              <div class="record-box">
+                <div class="record-label">今回の到達</div>
+                <div class="record-val" style="color:var(--gold);">${reached}m</div>
+              </div>
+              <div class="record-box">
+                <div class="record-label">前回記録</div>
+                <div class="record-val">${this.engine.prevLastDistance}m</div>
+              </div>
+              <div class="record-box">
+                <div class="record-label">獲得結晶</div>
+                <div class="record-val" style="color:#c084fc;">+${this.engine.earnedShardsThisRun}💎</div>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px;">
+              <button id="btn-go-sanctuary" class="btn-depart">🏛️ 遺物聖堂で永続強化する (所持 ${this.engine.meta.soulShards}💎)</button>
+              <button id="btn-retry-now" class="ctrl-btn" style="padding:11px;">🔄 すぐもう一度出発する</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      this.modalRootEl.querySelector('#btn-go-sanctuary')?.addEventListener('click', () => {
+        this.engine.returnToSanctuary();
+      });
+
+      this.modalRootEl.querySelector('#btn-retry-now')?.addEventListener('click', () => {
+        this.selection = { type: 'deck', slot: 0 };
+        this.engine.startExpedition();
+      });
+      return;
+    }
+
+    this.modalRootEl.innerHTML = '';
   }
 }
