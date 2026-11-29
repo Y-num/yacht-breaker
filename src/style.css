@@ -552,3 +552,63 @@ body {
 .relic-pick-btn:hover {
   border-color: var(--gold);
 }
+
+/* PIXEL ART SPRITE ICONS */
+.pixel-icon {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  vertical-align: middle;
+  flex-shrink: 0;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.65));
+}
+
+.pixel-icon.sm {
+  width: 16px;
+  height: 16px;
+}
+
+.pixel-icon.lg {
+  width: 34px;
+  height: 34px;
+}
+
+.title-diorama {
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 18px;
+  margin: 8px auto 4px;
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: radial-gradient(ellipse at center bottom, rgba(56, 189, 248, 0.16), transparent 70%);
+}
+
+.diorama-sprite {
+  image-rendering: pixelated;
+  background-repeat: no-repeat;
+  background-position: 0% 0%;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.6));
+}
+
+.diorama-hero {
+  width: 84px;
+  height: 57px;
+  background-size: 600% 500%;
+  transform: scaleX(-1);
+}
+
+.diorama-slime {
+  width: 46px;
+  height: 35px;
+  background-size: 500% 500%;
+  transform: scaleX(-1);
+}
+
+.diorama-dragon {
+  width: 86px;
+  height: 70px;
+  background-size: 500% 500%;
+  transform: scaleX(-1);
+}

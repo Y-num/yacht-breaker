@@ -17,6 +17,11 @@ type Selection =
   | { type: 'loot'; uid: string }
   | null;
 
+function iconImg(src: string, alt: string, sizeClass: '' | 'sm' | 'lg' = ''): string {
+  const cls = sizeClass ? `pixel-icon ${sizeClass}` : 'pixel-icon';
+  return `<img class="${cls}" src="${src}" alt="${alt}" />`;
+}
+
 export class AppUI {
   private selection: Selection = null;
   private showGuideModal = false;
@@ -60,8 +65,7 @@ export class AppUI {
     }
 
     if (this.progressFillEl) {
-      // Progress within current 100m Boss chapter
-      const pct = (this.engine.distance % 100);
+      const pct = this.engine.distance % 100;
       this.progressFillEl.style.width = `${Math.min(100, pct)}%`;
     }
 
@@ -87,7 +91,6 @@ export class AppUI {
   }
 
   public syncUI(): void {
-    // Validate selection still exists
     if (this.selection?.type === 'loot') {
       const selUid = this.selection.uid;
       const stillThere = this.engine.lootBag.some((i) => i.uid === selUid);
@@ -128,12 +131,15 @@ export class AppUI {
 
       return `
         <div class="upgrade-card">
-          <div>
-            <div style="font-size:13.5px;font-weight:900;">
-              ${u.icon} ${u.name} <span style="color:var(--cyan);font-size:11.5px;">Lv.${lv}/${u.maxLevel}</span>
-            </div>
-            <div style="font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.35;">
-              ${u.desc(lv)}
+          <div style="display:flex;align-items:center;gap:10px;">
+            ${iconImg(u.sprite, u.name)}
+            <div>
+              <div style="font-size:13.5px;font-weight:900;">
+                ${u.name} <span style="color:var(--cyan);font-size:11.5px;">Lv.${lv}/${u.maxLevel}</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.35;">
+                ${u.desc(lv)}
+              </div>
             </div>
           </div>
           <button
@@ -151,8 +157,15 @@ export class AppUI {
     this.workbenchEl.innerHTML = `
       <div class="hero-banner">
         <div class="game-title">⚔️ RELIC CHAIN</div>
-        <div style="font-size:12px;color:var(--muted);margin-top:4px;">
+        <div style="font-size:12px;color:var(--muted);margin-top:3px;">
           ドロップ品を合成・連鎖させ、前回の墓標を超えて進むオートバトラー
+        </div>
+
+        <div class="title-diorama" aria-hidden="true">
+          <div class="diorama-sprite diorama-hero" style="background-image:url('./assets/chars/hero.png')"></div>
+          <span style="font-size:16px;font-weight:900;color:var(--gold);padding-bottom:14px;">⚡VS⚡</span>
+          <div class="diorama-sprite diorama-slime" style="background-image:url('./assets/monsters/slime.png')"></div>
+          <div class="diorama-sprite diorama-dragon" style="background-image:url('./assets/monsters/dragon.png')"></div>
         </div>
 
         <div class="record-strip">
@@ -281,7 +294,7 @@ export class AppUI {
         : Array.from(this.engine.relics)
             .map((id) => {
               const r = RELICS[id];
-              return `<span class="relic-badge" title="${r.name}: ${r.desc}">${r.icon} ${r.name}</span>`;
+              return `<span class="relic-badge" title="${r.name}: ${r.desc}">${iconImg(r.sprite, r.name, 'sm')} ${r.name}</span>`;
             })
             .join('');
 
@@ -299,7 +312,6 @@ export class AppUI {
   }
 
   private renderWorkbench(): void {
-    // 1. Deck Slots
     const deckCardsHtml = this.engine.deck
       .map((card, idx) => {
         const isSelected =
@@ -323,7 +335,7 @@ export class AppUI {
           const cId = card.cores[sIdx];
           if (!cId) return '<span class="core-pip empty-socket">◇</span>';
           const cDef = MOD_CORES[cId];
-          return `<span class="core-pip" style="border-color:${cDef.color}">${cDef.icon}${cDef.shortName}</span>`;
+          return `<span class="core-pip" style="border-color:${cDef.color};display:inline-flex;align-items:center;gap:2px;">${iconImg(cDef.sprite, cDef.shortName, 'sm')}${cDef.shortName}</span>`;
         }).join('');
 
         let alertPill = '';
@@ -349,7 +361,7 @@ export class AppUI {
               <span class="slot-stars">${starsStr}</span>
             </div>
             <div class="slot-main">
-              <span class="slot-icon">${def.icon}</span>
+              ${iconImg(def.sprite, def.name)}
               <span class="slot-name">${def.name}</span>
             </div>
             <div class="slot-cores">${socketsHtml}</div>
@@ -361,10 +373,8 @@ export class AppUI {
       })
       .join('');
 
-    // 2. Inspector Panel
     const inspectorHtml = this.buildInspectorHtml();
 
-    // 3. Loot Bag Grid (8 slots)
     const lootTilesHtml = Array.from({ length: MAX_LOOT_BAG }, (_, idx) => {
       const item = this.engine.lootBag[idx];
       if (!item) {
@@ -382,7 +392,7 @@ export class AppUI {
         return `
           <button class="loot-tile ${isSelected ? 'selected' : ''}" data-loot-uid="${item.uid}">
             ${matchesDeck ? '<span class="alert-pill">★合成</span>' : ''}
-            <span style="font-size:22px;">${def.icon}</span>
+            ${iconImg(def.sprite, def.name)}
             <span class="loot-name" style="color:${def.color}">${def.name}</span>
           </button>
         `;
@@ -398,7 +408,7 @@ export class AppUI {
         return `
           <button class="loot-tile ${isSelected ? 'selected' : ''}" data-loot-uid="${item.uid}">
             ${triggersEvo ? '<span class="alert-pill evo">✨進化核</span>' : ''}
-            <span style="font-size:20px;">${cDef.icon}</span>
+            ${iconImg(cDef.sprite, cDef.name)}
             <span class="loot-name" style="color:${cDef.color}">${cDef.name}</span>
           </button>
         `;
@@ -425,7 +435,6 @@ export class AppUI {
       </div>
     `;
 
-    // Cache live cooldown bar elements
     this.cdFillEls = this.engine.deck.map((_, i) =>
       this.workbenchEl.querySelector(`[data-cd-slot="${i}"]`)
     );
@@ -462,28 +471,27 @@ export class AppUI {
       const evoRecipe = this.engine.getAvailableEvolution(slot);
       const canMerge = Boolean(this.engine.canStarMergeDeckCard(slot));
 
-      // Quick core attach buttons from lootBag
       const bagCores = this.engine.lootBag.filter((i) => i.kind === 'core');
       const attachCoreBtns = bagCores
         .map((i) => {
           if (i.kind !== 'core') return '';
           const cDef = MOD_CORES[i.coreId];
-          return `<button class="btn-act cyan" data-attach-core="${i.uid}">${cDef.icon}${cDef.shortName}を装着</button>`;
+          return `<button class="btn-act cyan" data-attach-core="${i.uid}">${iconImg(cDef.sprite, cDef.shortName, 'sm')} ${cDef.shortName}を装着</button>`;
         })
         .join('');
 
       const detachBtns = card.cores
         .map((cId, cIdx) => {
           const cDef = MOD_CORES[cId];
-          return `<button class="btn-act" data-detach-core="${cIdx}">${cDef.icon}${cDef.shortName}を外す</button>`;
+          return `<button class="btn-act" data-detach-core="${cIdx}">${iconImg(cDef.sprite, cDef.shortName, 'sm')} ${cDef.shortName}を外す</button>`;
         })
         .join('');
 
       return `
         <div class="inspector-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <strong style="font-size:14px;color:${def.color};">
-              ${def.icon} ${def.name} ${'★'.repeat(card.stars)} (CD ${card.cdTotal}s)
+            <strong style="font-size:14px;color:${def.color};display:flex;align-items:center;gap:6px;">
+              ${iconImg(def.sprite, def.name)} ${def.name} ${'★'.repeat(card.stars)} (CD ${card.cdTotal}s)
             </strong>
             ${card.buffNextMult > 1 ? `<span style="font-size:11px;color:var(--gold);font-weight:900;">次回威力 ×${card.buffNextMult}</span>` : ''}
           </div>
@@ -510,7 +518,6 @@ export class AppUI {
       `;
     }
 
-    // Loot item selected
     const selUid = this.selection.uid;
     const item = this.engine.lootBag.find((i) => i.uid === selUid);
     if (!item) return '';
@@ -525,7 +532,7 @@ export class AppUI {
       const swapBtns = !hasEmptySlot
         ? this.engine.deck
             .map((d, idx) => {
-              const curName = d ? CARDS[d.cardId].icon : '空';
+              const curName = d ? CARDS[d.cardId].name : '空';
               return `<button class="btn-act" data-equip-slot="${idx}">枠#${idx + 1}(${curName})と入替</button>`;
             })
             .join('')
@@ -533,7 +540,9 @@ export class AppUI {
 
       return `
         <div class="inspector-card">
-          <strong style="font-size:14px;color:${def.color};">🎁 戦利品カード：${def.icon} ${def.name} (CD ${def.cooldown}s)</strong>
+          <strong style="font-size:14px;color:${def.color};display:flex;align-items:center;gap:6px;">
+            ${iconImg(def.sprite, def.name)} 戦利品カード：${def.name} (CD ${def.cooldown}s)
+          </strong>
           <div class="inspector-desc">${def.desc}</div>
           ${def.chainDesc ? `<div class="inspector-chain">${def.chainDesc}</div>` : ''}
           <div class="action-row">
@@ -564,7 +573,7 @@ export class AppUI {
           );
           return `
             <button class="btn-act ${isEvoMatch ? 'gold' : 'cyan'}" data-socket-slot="${idx}">
-              枠#${idx + 1} ${dDef.icon}${dDef.name} に装着${isEvoMatch ? ' (✨進化可!)' : ''}
+              枠#${idx + 1} ${iconImg(dDef.sprite, dDef.name, 'sm')} ${dDef.name} に装着${isEvoMatch ? ' (✨進化可!)' : ''}
             </button>
           `;
         })
@@ -572,7 +581,9 @@ export class AppUI {
 
       return `
         <div class="inspector-card">
-          <strong style="font-size:14px;color:${cDef.color};">💎 改造コア：${cDef.icon} ${cDef.name}</strong>
+          <strong style="font-size:14px;color:${cDef.color};display:flex;align-items:center;gap:6px;">
+            ${iconImg(cDef.sprite, cDef.name)} 改造コア：${cDef.name}
+          </strong>
           <div class="inspector-desc">${cDef.desc}</div>
           ${recipeHint ? `<div class="inspector-chain">【進化レシピ】${recipeHint.hint}</div>` : ''}
           <div class="action-row">
@@ -700,10 +711,10 @@ export class AppUI {
         const unlocked = this.engine.meta.discoveredCards.includes(r.resultCardId);
         return `
           <div style="background:var(--panel-alt);border:1px solid var(--border);border-radius:10px;padding:9px 11px;margin-bottom:7px;">
-            <div style="font-size:13px;font-weight:900;color:${unlocked ? '#fde047' : '#e2e8f0'};">
-              ${base.icon} ${base.name} ＋ ${core.icon} ${core.name} ➔ ✨ ${res.icon} ${res.name}
+            <div style="font-size:13px;font-weight:900;color:${unlocked ? '#fde047' : '#e2e8f0'};display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${iconImg(base.sprite, base.name, 'sm')} ${base.name} ＋ ${iconImg(core.sprite, core.name, 'sm')} ${core.name} ➔ ✨ ${iconImg(res.sprite, res.name)} ${res.name}
             </div>
-            <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${res.desc} / ${res.chainDesc ?? ''}</div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:4px;">${res.desc} / ${res.chainDesc ?? ''}</div>
           </div>
         `;
       }).join('');
@@ -712,7 +723,7 @@ export class AppUI {
         <div class="modal-backdrop">
           <div class="modal-sheet">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-              <h3 style="margin:0;color:var(--gold);">📖 神話進化レシピ＆遊び方</h3>
+              <h3 style="margin:0;color:var(--gold);">📖 神話進化レシピ＆クレジット</h3>
               <button id="btn-close-modal" class="ctrl-btn">閉じる ✕</button>
             </div>
             <p style="font-size:12px;color:#cbd5e1;line-height:1.5;margin:0 0 12px;">
@@ -720,6 +731,9 @@ export class AppUI {
               ・下の組み合わせの<strong>ベースカード＋対応コア</strong>が揃うと、<strong>✨神話進化</strong>ボタンが出現します。
             </p>
             ${recipeRows}
+            <div style="margin-top:12px;padding-top:8px;border-top:1px solid var(--border);font-size:11px;color:var(--muted);">
+              🎨 Sprites & Icons: Superpowers RPG Battle System Pack by Pixel-boy / Sparklin Labs (CC0 1.0 Public Domain)
+            </div>
           </div>
         </div>
       `;
@@ -737,7 +751,9 @@ export class AppUI {
           const r = RELICS[rId];
           return `
             <button class="relic-pick-btn" data-pick-relic="${r.id}">
-              <div style="font-size:15px;font-weight:900;color:var(--gold);margin-bottom:4px;">${r.icon} ${r.name}</div>
+              <div style="font-size:15px;font-weight:900;color:var(--gold);margin-bottom:4px;display:flex;align-items:center;gap:8px;">
+                ${iconImg(r.sprite, r.name)} ${r.name}
+              </div>
               <div style="font-size:12px;color:#cbd5e1;line-height:1.4;">${r.desc}</div>
             </button>
           `;

@@ -51,8 +51,8 @@ export class AutoBattlerEngine {
   public recordBonusShards = 0;
 
   // Hero state
-  public heroX = 105;
-  public heroY = 165;
+  public heroX = 96;
+  public heroY = 178;
   public hp = 120;
   public maxHp = 120;
   public shield = 0;
@@ -475,7 +475,7 @@ export class AutoBattlerEngine {
 
   private stepSimulation(dt: number): void {
     // Visual decay timers
-    if (this.heroAttackAnim > 0) this.heroAttackAnim = Math.max(0, this.heroAttackAnim - dt * 4);
+    if (this.heroAttackAnim > 0) this.heroAttackAnim = Math.max(0, this.heroAttackAnim - dt * 2.5);
     if (this.heroHitFlash > 0) this.heroHitFlash = Math.max(0, this.heroHitFlash - dt * 5);
     if (this.bannerMessage) {
       this.bannerMessage.timer -= dt;
@@ -1047,9 +1047,9 @@ export class AutoBattlerEngine {
       this.enemies.push({
         id: this.uidSeq++,
         archetype: 'boss_dragon',
-        name: `深淵竜王 Lv.${bossTier}`,
-        x: 315,
-        y: 162,
+        name: `紅蓮の深淵竜王 Lv.${bossTier}`,
+        x: 318,
+        y: 178,
         radius: 34,
         hp: Math.round(280 * distScale * (1 + bossTier * 0.25)),
         maxHp: Math.round(280 * distScale * (1 + bossTier * 0.25)),
@@ -1062,19 +1062,20 @@ export class AutoBattlerEngine {
         burn: 0,
         shock: 0,
         hitFlash: 0,
+        attackAnim: 0,
         isElite: false,
         isBoss: true,
         color: '#f43f5e',
       });
-      this.showBanner(`⚠️ BOSS 出現：深淵竜王 (${depthStep}m)`, '#fb7185');
+      this.showBanner(`⚠️ BOSS 出現：紅蓮の深淵竜王 (${depthStep}m)`, '#fb7185');
     } else if (isElite) {
       this.enemies.push({
         id: this.uidSeq++,
         archetype: 'elite_ogre',
-        name: '黄金の剛鬼',
-        x: 295,
-        y: 165,
-        radius: 26,
+        name: '雷槌の巨神兵',
+        x: 298,
+        y: 178,
+        radius: 28,
         hp: Math.round(145 * distScale),
         maxHp: Math.round(145 * distScale),
         shield: Math.round(20 * distScale),
@@ -1086,6 +1087,7 @@ export class AutoBattlerEngine {
         burn: 0,
         shock: 0,
         hitFlash: 0,
+        attackAnim: 0,
         isElite: true,
         isBoss: false,
         color: '#f59e0b',
@@ -1105,12 +1107,12 @@ export class AutoBattlerEngine {
             arch === 'slime'
               ? 'スライム'
               : arch === 'goblin'
-                ? 'ゴブリン'
+                ? '荒牙ボア'
                 : arch === 'knight'
-                  ? '重装兵'
-                  : '炎術師',
-          x: 265 + i * 52,
-          y: 165 + (i % 2 === 0 ? 0 : -6),
+                  ? '竜人重装兵'
+                  : '呪炎レイス',
+          x: 268 + i * 54,
+          y: 178 + (i % 2 === 0 ? 0 : -4),
           radius: arch === 'knight' ? 20 : 17,
           hp: Math.round(baseHp * distScale),
           maxHp: Math.round(baseHp * distScale),
@@ -1123,6 +1125,7 @@ export class AutoBattlerEngine {
           burn: 0,
           shock: 0,
           hitFlash: 0,
+          attackAnim: 0,
           isElite: false,
           isBoss: false,
           color:
@@ -1148,9 +1151,10 @@ export class AutoBattlerEngine {
   private updateEnemies(dt: number): void {
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
-      if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt * 5);
+      if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt * 3.5);
+      if (e.attackAnim > 0) e.attackAnim = Math.max(0, e.attackAnim - dt * 2.2);
 
-      const desiredX = 185 + i * 44;
+      const desiredX = 200 + i * 48;
       if (e.x > desiredX) {
         e.x = Math.max(desiredX, e.x - e.speed * dt);
       }
@@ -1158,6 +1162,7 @@ export class AutoBattlerEngine {
       e.attackCd -= dt;
       if (e.attackCd <= 0) {
         e.attackCd = e.attackInterval;
+        e.attackAnim = 1.0;
         this.enemyAttackHero(e);
         if (this.phase !== 'expedition') return;
       }

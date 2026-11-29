@@ -1,4 +1,14 @@
 import type { AutoBattlerEngine } from './engine';
+import {
+  BIOME_BG_SRCS,
+  CHEST_SHEET_SPEC,
+  ENEMY_SPRITE_SPECS,
+  HERO_SPRITE_SPEC,
+  getLoadedImage,
+  preloadBattleSprites,
+  type AnimClip,
+  type SpriteSheetSpec,
+} from './sprites';
 import type { EnemyUnit } from './types';
 
 const STAGE_W = 420;
@@ -12,6 +22,7 @@ export class BattleRenderer {
     const c = canvas.getContext('2d');
     if (!c) throw new Error('2D context unavailable');
     this.ctx = c;
+    preloadBattleSprites();
   }
 
   public resize(): void {
@@ -30,13 +41,13 @@ export class BattleRenderer {
 
     const ctx = this.ctx;
     ctx.save();
+    ctx.imageSmoothingEnabled = false;
 
-    // Scale virtual 420x215 stage cleanly to fit canvas while filling background
+    this.drawBiomeBackdrop(ctx, w, h, engine.distance);
+
     const scale = Math.min(w / STAGE_W, h / STAGE_H);
     const offsetX = (w - STAGE_W * scale) / 2;
     const offsetY = (h - STAGE_H * scale) / 2;
-
-    this.drawBiomeBackdrop(ctx, w, h, engine.distance);
 
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
@@ -61,50 +72,103 @@ export class BattleRenderer {
     distance: number
   ): void {
     const biomeIdx = Math.floor(distance / 100) % 3;
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    if (biomeIdx === 0) {
+    const bgImg = getLoadedImage(BIOME_BG_SRCS[biomeIdx]);
+
+    if (bgImg) {
+      // Cover-fit background with gentle horizontal parallax pan
+      const imgAspect = bgImg.naturalWidth / bgImg.naturalHeight;
+      const drawH = Math.max(h, w / imgAspect);
+      const drawW = drawH * imgAspect;
+      const pan = ((distance * 3) % 60) - 30;
+      const dx = (w - drawW) / 2 - pan * (w / STAGE_W) * 0.25;
+      const dy = (h - drawH) * 0.55;
+      ctx.drawImage(bgImg, dx, dy, drawW, drawH);
+
+      // Subtle atmospheric dark gradient overlay so UI bars & numbers pop cleanly
+      const vignette = ctx.createLinearGradient(0, 0, 0, h);
+      vignette.addColorStop(0, 'rgba(5, 10, 20, 0.42)');
+      vignette.addColorStop(0.6, 'rgba(5, 10, 20, 0.16)');
+      vignette.addColorStop(1, 'rgba(5, 10, 20, 0.65)');
+      ctx.fillStyle = vignette;
+      ctx.fillRect(0, 0, w, h);
+    } else {
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
       grad.addColorStop(0, '#09131f');
       grad.addColorStop(1, '#112233');
-    } else if (biomeIdx === 1) {
-      grad.addColorStop(0, '#1c0c12');
-      grad.addColorStop(1, '#2b1419');
-    } else {
-      grad.addColorStop(0, '#120b24');
-      grad.addColorStop(1, '#1e1136');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
     }
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+  }
+
+  private drawSpriteFrame(
+    ctx: CanvasRenderingContext2D,
+    spec: SpriteSheetSpec,
+    clip: AnimClip,
+    frameIdx: number,
+    footX: number,
+    footY: number
+  ): boolean {
+    const img = getLoadedImage(spec.src);
+    if (!img) return false;
+
+    const col = clip.startCol + (frameIdx % clip.frames);
+    const sx = col * spec.frameW;
+    const sy = clip.row * spec.frameH;
+
+    const drawH = spec.drawHeight;
+    const drawW = (spec.frameW / spec.frameH) * drawH;
+    const anchorOffsetY = drawH * spec.footAnchorY;
+
+    ctx.save();
+    ctx.translate(footX, footY);
+    if (spec.flipX) {
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(
+      img,
+      sx,
+      sy,
+      spec.frameW,
+      spec.frameH,
+      -drawW / 2,
+      -anchorOffsetY,
+      drawW,
+      drawH
+    );
+    ctx.restore();
+    return true;
+  }
+
+  private drawGroundShadow(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    rx: number,
+    ry: number
+  ): void {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + 1, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   private drawGroundAndMarkers(
     ctx: CanvasRenderingContext2D,
     engine: AutoBattlerEngine
   ): void {
-    const groundY = 184;
-
-    // Distant parallax pillars
+    const groundY = 182;
     const scroll = engine.distance * 8;
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.07)';
-    for (let i = -1; i < 7; i++) {
-      const px = ((i * 85 - (scroll * 0.35) % 85) + 600) % 510 - 45;
-      ctx.fillRect(px, 38, 22, groundY - 38);
-    }
 
-    // Ground floor
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-    ctx.fillRect(0, groundY, STAGE_W, STAGE_H - groundY);
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(0, groundY);
-    ctx.lineTo(STAGE_W, groundY);
-    ctx.stroke();
+    // Subtle ground road strip & ticks
+    ctx.fillStyle = 'rgba(8, 13, 24, 0.55)';
+    ctx.fillRect(0, groundY + 2, STAGE_W, STAGE_H - groundY);
 
-    // Scrolling ground ticks
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.16)';
     for (let i = -1; i < 12; i++) {
-      const tx = ((i * 42 - scroll % 42) + 504) % 504 - 42;
-      ctx.fillRect(tx, groundY + 8, 14, 3);
+      const tx = ((i * 42 - (scroll % 42)) + 504) % 504 - 42;
+      ctx.fillRect(tx, groundY + 6, 12, 2);
     }
 
     // World-space Tombstone for Previous Run (prevLastDistance)
@@ -112,15 +176,30 @@ export class BattleRenderer {
       const rel = (engine.prevLastDistance - engine.distance) * 9 + engine.heroX;
       if (rel > -40 && rel < STAGE_W + 40) {
         ctx.save();
-        ctx.fillStyle = engine.passedLastRecord ? '#38bdf8' : '#64748b';
-        ctx.fillRect(rel - 9, groundY - 24, 18, 24);
+        this.drawGroundShadow(ctx, rel, groundY, 13, 4);
+        ctx.fillStyle = engine.passedLastRecord ? '#38bdf8' : '#94a3b8';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(rel, groundY - 24, 9, Math.PI, 0);
+        ctx.arc(rel, groundY - 18, 9, Math.PI, 0);
+        ctx.lineTo(rel + 9, groundY);
+        ctx.lineTo(rel - 9, groundY);
+        ctx.closePath();
         ctx.fill();
-        ctx.font = '700 9px system-ui, sans-serif';
-        ctx.fillStyle = '#bae6fd';
+        ctx.stroke();
+
+        // Cross engraving
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(rel - 1, groundY - 21, 2, 11);
+        ctx.fillRect(rel - 4, groundY - 18, 8, 2);
+
+        ctx.font = '800 9px system-ui, sans-serif';
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+        ctx.lineWidth = 2.5;
         ctx.textAlign = 'center';
-        ctx.fillText(`🚩前回 ${engine.prevLastDistance}m`, rel, groundY - 38);
+        ctx.strokeText(`🚩前回 ${engine.prevLastDistance}m`, rel, groundY - 32);
+        ctx.fillStyle = '#bae6fd';
+        ctx.fillText(`🚩前回 ${engine.prevLastDistance}m`, rel, groundY - 32);
         ctx.restore();
       }
     }
@@ -149,7 +228,10 @@ export class BattleRenderer {
         ctx.fill();
 
         ctx.font = '800 9px system-ui, sans-serif';
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+        ctx.lineWidth = 2.5;
         ctx.textAlign = 'center';
+        ctx.strokeText(`👑最高 ${engine.prevBestDistance}m`, rel, groundY - 40);
         ctx.fillText(`👑最高 ${engine.prevBestDistance}m`, rel, groundY - 40);
         ctx.restore();
       }
@@ -157,134 +239,138 @@ export class BattleRenderer {
   }
 
   private drawHero(ctx: CanvasRenderingContext2D, engine: AutoBattlerEngine): void {
-    const bob = engine.isMarching ? Math.abs(Math.sin(this.time * 9)) * 4 : 0;
-    const lunge = engine.heroAttackAnim * 12;
+    const bob = engine.isMarching ? Math.abs(Math.sin(this.time * 10)) * 3.5 : 0;
+    const lunge = engine.heroAttackAnim > 0 ? Math.sin(engine.heroAttackAnim * Math.PI) * 14 : 0;
     const hx = engine.heroX + lunge;
     const hy = engine.heroY - bob;
 
     ctx.save();
+    this.drawGroundShadow(ctx, hx, engine.heroY, 22, 6);
 
-    // Shield bubble
+    // Choose animation clip & frame
+    const spec = HERO_SPRITE_SPEC;
+    let clip = spec.idle;
+    let frameIdx = Math.floor(this.time * clip.fps);
+
+    if (engine.heroAttackAnim > 0) {
+      clip = spec.attack;
+      const progress = 1 - engine.heroAttackAnim;
+      frameIdx = Math.min(clip.frames - 1, Math.floor(progress * clip.frames));
+    } else if (engine.heroHitFlash > 0.35) {
+      clip = spec.hit;
+      frameIdx = Math.floor(this.time * clip.fps);
+    }
+
+    const drewSprite = this.drawSpriteFrame(ctx, spec, clip, frameIdx, hx, hy);
+    if (!drewSprite) {
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(hx, hy - 20, 15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Translucent emerald shield aura if shielded
     if (engine.shield > 0) {
-      ctx.strokeStyle = 'rgba(52, 211, 153, 0.75)';
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.8)';
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.12)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(hx, hy - 4, 25, 0, Math.PI * 2);
+      ctx.arc(hx, hy - 28, 30, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
 
-    // Cape
-    ctx.fillStyle = '#e11d48';
-    ctx.beginPath();
-    ctx.moveTo(hx - 6, hy - 12);
-    ctx.lineTo(hx - 20 - (engine.isMarching ? 4 : 0), hy + 12);
-    ctx.lineTo(hx - 4, hy + 10);
-    ctx.closePath();
-    ctx.fill();
-
-    // Body & Visor
-    ctx.fillStyle = engine.heroHitFlash > 0 ? '#ffffff' : '#38bdf8';
-    ctx.strokeStyle = '#f8fafc';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(hx, hy - 4, 15, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Helmet visor slit
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(hx + 2, hy - 8, 10, 4);
-
-    // HP & Shield bar above/below hero
-    const bw = 48;
+    // HP & Shield readout below hero
+    const bw = 56;
     const bx = engine.heroX - bw / 2;
-    const by = 192;
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+    const by = 190;
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
     ctx.fillRect(bx - 1, by - 1, bw + 2, 7);
     ctx.fillStyle = '#fb7185';
     ctx.fillRect(bx, by, bw * Math.max(0, engine.hp / engine.maxHp), 5);
 
     ctx.font = '800 9px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#f8fafc';
+    ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+    ctx.lineWidth = 2.5;
     const hpText =
       engine.shield > 0
         ? `HP ${engine.hp} (+🛡️${engine.shield})`
         : `HP ${engine.hp}/${engine.maxHp}`;
+    ctx.strokeText(hpText, engine.heroX, by + 16);
+    ctx.fillStyle = '#f8fafc';
     ctx.fillText(hpText, engine.heroX, by + 16);
 
     ctx.restore();
   }
 
   private drawEnemies(ctx: CanvasRenderingContext2D, engine: AutoBattlerEngine): void {
-    for (const e of engine.enemies) {
-      this.drawSingleEnemy(ctx, e);
+    // Draw back-to-front so front enemy overlaps cleanly
+    for (let i = engine.enemies.length - 1; i >= 0; i--) {
+      this.drawSingleEnemy(ctx, engine.enemies[i], i);
     }
   }
 
-  private drawSingleEnemy(ctx: CanvasRenderingContext2D, e: EnemyUnit): void {
+  private drawSingleEnemy(
+    ctx: CanvasRenderingContext2D,
+    e: EnemyUnit,
+    indexOffset: number
+  ): void {
     ctx.save();
-    const fill = e.hitFlash > 0 ? '#ffffff' : e.color;
-    ctx.fillStyle = fill;
-    ctx.strokeStyle = e.isBoss ? '#fef08a' : e.isElite ? '#fbbf24' : '#0f172a';
-    ctx.lineWidth = e.isBoss || e.isElite ? 2.5 : 2;
 
-    if (e.isBoss) {
-      // Spiked Dragon Boss silhouette
-      ctx.beginPath();
-      ctx.arc(e.x, e.y - 8, e.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      // Horns
-      ctx.fillStyle = '#facc15';
-      ctx.beginPath();
-      ctx.moveTo(e.x - 14, e.y - e.radius - 4);
-      ctx.lineTo(e.x - 24, e.y - e.radius - 20);
-      ctx.lineTo(e.x - 4, e.y - e.radius - 8);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(e.x + 14, e.y - e.radius - 4);
-      ctx.lineTo(e.x + 24, e.y - e.radius - 20);
-      ctx.lineTo(e.x + 4, e.y - e.radius - 8);
-      ctx.fill();
-    } else if (e.archetype === 'knight' || e.isElite) {
-      const r = e.radius;
-      ctx.fillRect(e.x - r, e.y - r, r * 2, r * 2);
-      ctx.strokeRect(e.x - r, e.y - r, r * 2, r * 2);
-    } else {
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+    const spec = ENEMY_SPRITE_SPECS[e.archetype];
+    const lunge = e.attackAnim > 0 ? Math.sin(e.attackAnim * Math.PI) * 14 : 0;
+    const ex = e.x - lunge;
+    const ey = e.y;
+
+    this.drawGroundShadow(
+      ctx,
+      ex,
+      ey,
+      e.isBoss ? 36 : e.isElite ? 28 : 18,
+      e.isBoss ? 8 : 5
+    );
+
+    let clip = spec.idle;
+    let frameIdx = Math.floor((this.time + indexOffset * 0.23) * clip.fps);
+
+    if (e.attackAnim > 0) {
+      clip = spec.attack;
+      const progress = 1 - e.attackAnim;
+      frameIdx = Math.min(clip.frames - 1, Math.floor(progress * clip.frames));
+    } else if (e.hitFlash > 0) {
+      clip = spec.hit;
+      frameIdx = Math.floor(this.time * clip.fps);
     }
 
-    // Angry eyes
-    ctx.fillStyle = '#0f172a';
-    const eyeY = e.isBoss ? e.y - 12 : e.y - 3;
-    ctx.fillRect(e.x - 8, eyeY, 4, 4);
-    ctx.fillRect(e.x - 1, eyeY, 4, 4);
+    const drew = this.drawSpriteFrame(ctx, spec, clip, frameIdx, ex, ey);
+    if (!drew) {
+      ctx.fillStyle = e.color;
+      ctx.beginPath();
+      ctx.arc(ex, ey - e.radius, e.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
-    // HP bar + Attack timer bar
-    const bw = Math.max(34, e.radius * 2);
-    const bx = e.x - bw / 2;
-    const by = (e.isBoss ? e.y - 8 : e.y) - e.radius - 14;
+    // Overhead HP bar + Attack timer bar + Statuses
+    const bw = e.isBoss ? 72 : e.isElite ? 54 : 38;
+    const bx = ex - bw / 2;
+    const topHeight = e.isBoss ? 88 : e.isElite ? 78 : Math.min(54, spec.drawHeight * 0.82);
+    const by = Math.max(22, ey - topHeight);
 
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
-    ctx.fillRect(bx - 1, by - 1, bw + 2, 6);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+    ctx.fillRect(bx - 1, by - 1, bw + 2, 7);
     ctx.fillStyle = e.isBoss ? '#f43f5e' : '#ef4444';
-    ctx.fillRect(bx, by, bw * Math.max(0, e.hp / e.maxHp), 4);
+    ctx.fillRect(bx, by, bw * Math.max(0, e.hp / e.maxHp), 5);
 
     if (e.shield > 0) {
       ctx.fillStyle = '#34d399';
       ctx.fillRect(bx, by - 3, Math.min(bw, (e.shield / e.maxHp) * bw), 2.5);
     }
 
-    // Attack cooldown windup line
+    // Attack windup bar
     const atkPct = Math.max(0, 1 - e.attackCd / e.attackInterval);
     ctx.fillStyle = '#facc15';
-    ctx.fillRect(bx, by + 5, bw * atkPct, 2);
+    ctx.fillRect(bx, by + 6, bw * atkPct, 2);
 
     // Status badges (Poison / Burn / Shock)
     const badges: string[] = [];
@@ -292,10 +378,13 @@ export class BattleRenderer {
     if (e.burn > 0) badges.push(`🔥${e.burn}`);
     if (e.shock > 0) badges.push(`⚡${e.shock}`);
     if (badges.length > 0) {
-      ctx.font = '700 9px system-ui, sans-serif';
+      ctx.font = '800 9px system-ui, sans-serif';
       ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+      ctx.lineWidth = 2.5;
+      ctx.strokeText(badges.join(' '), ex, by - 6);
       ctx.fillStyle = '#f8fafc';
-      ctx.fillText(badges.join(' '), e.x, by - 6);
+      ctx.fillText(badges.join(' '), ex, by - 6);
     }
 
     ctx.restore();
@@ -309,7 +398,7 @@ export class BattleRenderer {
       const t = Math.min(1, p.progress);
       const x = p.x + (p.tx - p.x) * t;
       const arc = Math.sin(t * Math.PI) * p.arcHeight;
-      const y = p.y + (p.ty - p.y) * t - arc;
+      const y = p.y - 18 + (p.ty - 24 - (p.y - 18)) * t - arc;
 
       ctx.fillStyle = p.color;
       ctx.beginPath();
@@ -333,7 +422,7 @@ export class BattleRenderer {
       ctx.strokeStyle = s.color;
       ctx.lineWidth = 5 * alpha;
       ctx.beginPath();
-      ctx.arc(s.x, s.y, s.radius * (1.2 - 0.3 * alpha), -0.8, 1.8);
+      ctx.arc(s.x, s.y - 26, s.radius * (1.2 - 0.3 * alpha), -0.8, 1.8);
       ctx.stroke();
       ctx.restore();
     }
@@ -351,8 +440,8 @@ export class BattleRenderer {
       ctx.lineWidth = 3;
       ctx.beginPath();
       l.points.forEach((pt, idx) => {
-        if (idx === 0) ctx.moveTo(pt.x, pt.y);
-        else ctx.lineTo(pt.x, pt.y);
+        if (idx === 0) ctx.moveTo(pt.x, pt.y - 24);
+        else ctx.lineTo(pt.x, pt.y - 24);
       });
       ctx.stroke();
       ctx.restore();
@@ -363,12 +452,34 @@ export class BattleRenderer {
     ctx: CanvasRenderingContext2D,
     engine: AutoBattlerEngine
   ): void {
-    ctx.textAlign = 'center';
-    ctx.font = '16px system-ui, sans-serif';
+    const chestImg = getLoadedImage(CHEST_SHEET_SPEC.src);
     for (const ch of engine.chestAnims) {
       ctx.save();
       ctx.globalAlpha = Math.min(1, ch.life * 2);
-      ctx.fillText(ch.icon, ch.x, ch.y);
+      if (chestImg) {
+        const progress = Math.max(0, Math.min(1, 1 - ch.life / 0.75));
+        const frame = Math.min(
+          CHEST_SHEET_SPEC.frames - 1,
+          Math.floor(progress * CHEST_SHEET_SPEC.frames)
+        );
+        const dw = 42;
+        const dh = (CHEST_SHEET_SPEC.frameH / CHEST_SHEET_SPEC.frameW) * dw;
+        ctx.drawImage(
+          chestImg,
+          frame * CHEST_SHEET_SPEC.frameW,
+          0,
+          CHEST_SHEET_SPEC.frameW,
+          CHEST_SHEET_SPEC.frameH,
+          ch.x - dw / 2,
+          ch.y - dh,
+          dw,
+          dh
+        );
+      } else {
+        ctx.font = '16px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(ch.icon, ch.x, ch.y);
+      }
       ctx.restore();
     }
   }
@@ -384,11 +495,11 @@ export class BattleRenderer {
       ctx.globalAlpha = alpha;
       const sz = Math.round(11 * pop.scale);
       ctx.font = `800 ${sz}px system-ui, sans-serif`;
-      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+      ctx.strokeStyle = 'rgba(0,0,0,0.9)';
       ctx.lineWidth = 3;
-      ctx.strokeText(pop.text, pop.x, pop.y);
+      ctx.strokeText(pop.text, pop.x, pop.y - 20);
       ctx.fillStyle = pop.color;
-      ctx.fillText(pop.text, pop.x, pop.y);
+      ctx.fillText(pop.text, pop.x, pop.y - 20);
       ctx.restore();
     }
   }
@@ -400,16 +511,16 @@ export class BattleRenderer {
     if (!engine.bannerMessage) return;
     const b = engine.bannerMessage;
     ctx.save();
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.82)';
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.86)';
     ctx.strokeStyle = b.color;
     ctx.lineWidth = 1.5;
-    ctx.fillRect(30, 10, STAGE_W - 60, 24);
-    ctx.strokeRect(30, 10, STAGE_W - 60, 24);
+    ctx.fillRect(24, 8, STAGE_W - 48, 24);
+    ctx.strokeRect(24, 8, STAGE_W - 48, 24);
 
     ctx.font = '800 11px system-ui, sans-serif';
     ctx.fillStyle = b.color;
     ctx.textAlign = 'center';
-    ctx.fillText(b.text, STAGE_W / 2, 26);
+    ctx.fillText(b.text, STAGE_W / 2, 24);
     ctx.restore();
   }
 }

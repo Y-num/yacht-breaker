@@ -54,6 +54,7 @@ export interface CardDef {
   id: CardId;
   name: string;
   icon: string;
+  sprite: string;
   tag: SkillTag;
   rarity: 'common' | 'rare' | 'mythic';
   isEvolved?: boolean;
@@ -78,6 +79,7 @@ export interface ModCoreDef {
   id: ModCoreId;
   name: string;
   icon: string;
+  sprite: string;
   shortName: string;
   color: string;
   desc: string;
@@ -94,6 +96,7 @@ export interface RelicDef {
   id: RelicId;
   name: string;
   icon: string;
+  sprite: string;
   desc: string;
 }
 
@@ -101,6 +104,7 @@ export interface SanctuaryUpgradeDef {
   id: SanctuaryUpgradeId;
   name: string;
   icon: string;
+  sprite: string;
   maxLevel: number;
   baseCost: number;
   costStep: number;
@@ -156,6 +160,7 @@ export interface EnemyUnit {
   burn: number;
   shock: number;
   hitFlash: number;
+  attackAnim: number;
   isElite: boolean;
   isBoss: boolean;
   color: string;
