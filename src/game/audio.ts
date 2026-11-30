@@ -1,5 +1,3 @@
-import type { SkillTag } from './types';
-
 class SoundFX {
   private ctx: AudioContext | null = null;
   public muted = false;
@@ -58,61 +56,51 @@ class SoundFX {
     osc.stop(now + duration + 0.02);
   }
 
-  public playSkillCast(tag: SkillTag): void {
-    switch (tag) {
-      case 'slash':
-        this.playTone(460, 180, 0.08, 'sawtooth', 0.06);
-        break;
-      case 'fire':
-        this.playTone(220, 70, 0.16, 'sawtooth', 0.08);
-        break;
-      case 'shock':
-        this.playTone(880, 310, 0.09, 'square', 0.055);
-        break;
-      case 'poison':
-        this.playTone(340, 220, 0.09, 'triangle', 0.06);
-        break;
-      case 'guard':
-        this.playTone(320, 520, 0.11, 'sine', 0.07);
-        break;
-      case 'blood':
-        this.playTone(280, 120, 0.13, 'triangle', 0.075);
-        break;
-    }
+  public playSlash(): void {
+    this.playTone(420, 160, 0.075, 'sawtooth', 0.05);
   }
 
-  public playLootDrop(): void {
-    this.playTone(784, 1175, 0.09, 'sine', 0.065);
+  public playShot(): void {
+    this.playTone(620, 260, 0.06, 'triangle', 0.045);
   }
 
-  public playEquip(): void {
-    this.playTone(440, 660, 0.07, 'triangle', 0.08);
+  public playBlast(): void {
+    this.playTone(150, 42, 0.2, 'sawtooth', 0.085);
   }
 
-  public playMerge(): void {
-    this.playTone(523.25, 783.99, 0.1, 'triangle', 0.09, 0);
-    this.playTone(783.99, 1046.5, 0.16, 'sine', 0.1, 0.08);
+  public playThunder(): void {
+    this.playTone(920, 220, 0.11, 'square', 0.055);
+  }
+
+  public playDash(): void {
+    this.playTone(260, 720, 0.11, 'sine', 0.08);
+  }
+
+  public playGem(): void {
+    this.playTone(920, 1340, 0.045, 'sine', 0.035);
+  }
+
+  public playLevelUp(): void {
+    this.playTone(523.25, 523.25, 0.09, 'triangle', 0.09, 0);
+    this.playTone(659.25, 659.25, 0.09, 'triangle', 0.09, 0.07);
+    this.playTone(783.99, 1046.5, 0.2, 'sine', 0.1, 0.14);
   }
 
   public playEvolution(): void {
     this.playTone(392.0, 392.0, 0.1, 'triangle', 0.1, 0);
-    this.playTone(523.25, 523.25, 0.1, 'triangle', 0.1, 0.09);
-    this.playTone(659.25, 659.25, 0.12, 'triangle', 0.11, 0.18);
-    this.playTone(1046.5, 1318.5, 0.34, 'sawtooth', 0.11, 0.27);
+    this.playTone(523.25, 523.25, 0.1, 'triangle', 0.1, 0.08);
+    this.playTone(659.25, 659.25, 0.12, 'triangle', 0.11, 0.16);
+    this.playTone(1046.5, 1318.5, 0.35, 'sawtooth', 0.11, 0.24);
   }
 
   public playRecordBreak(): void {
     this.playTone(587.33, 587.33, 0.1, 'triangle', 0.1, 0);
     this.playTone(783.99, 783.99, 0.1, 'triangle', 0.1, 0.09);
-    this.playTone(1174.66, 1174.66, 0.28, 'sine', 0.12, 0.18);
+    this.playTone(1174.66, 1174.66, 0.3, 'sine', 0.12, 0.18);
   }
 
-  public playSalvage(): void {
-    this.playTone(600, 900, 0.06, 'sine', 0.06);
-  }
-
-  public playDefeat(): void {
-    this.playTone(240, 80, 0.38, 'sawtooth', 0.12);
+  public playPlayerHit(): void {
+    this.playTone(155, 52, 0.18, 'sawtooth', 0.12);
   }
 }
 

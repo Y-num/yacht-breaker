@@ -1,31 +1,29 @@
 import './style.css';
-import { AutoBattlerEngine } from './game/engine';
-import { BattleRenderer } from './game/renderer';
-import { AppUI } from './ui/app';
+import { SurvivorEngine } from './game/engine';
+import { ArenaRenderer } from './game/renderer';
+import { SurvivorUI } from './ui/app';
 
-const canvas = document.getElementById('battle-canvas') as HTMLCanvasElement;
-const engine = new AutoBattlerEngine();
-const renderer = new BattleRenderer(canvas);
-const ui = new AppUI(engine, renderer);
+const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+const uiRoot = document.getElementById('ui-root') as HTMLElement;
+
+const engine = new SurvivorEngine();
+const renderer = new ArenaRenderer(canvas);
+const ui = new SurvivorUI(uiRoot, engine, canvas);
 
 renderer.resize();
 window.addEventListener('resize', () => renderer.resize());
 
-let lastNow = performance.now();
+let lastTime = performance.now();
 
-function frame(now: number): void {
-  const dt = (now - lastNow) / 1000;
-  lastNow = now;
+function loop(now: number): void {
+  const dt = (now - lastTime) / 1000;
+  lastTime = now;
 
-  if (engine.phase === 'expedition') {
-    engine.update(dt);
-    renderer.render(engine, dt);
-    ui.tickFrame();
-  } else if (engine.phase === 'boss_relic' || engine.phase === 'gameover') {
-    renderer.render(engine, 0);
-  }
+  engine.update(dt);
+  renderer.render(engine, engine.phase === 'combat' ? dt : 0);
+  ui.tickFrame();
 
-  requestAnimationFrame(frame);
+  requestAnimationFrame(loop);
 }
 
-requestAnimationFrame(frame);
+requestAnimationFrame(loop);

@@ -134,7 +134,12 @@ export function preloadBattleSprites(): void {
     getLoadedImage(spec.src);
   }
   getLoadedImage(CHEST_SHEET_SPEC.src);
-  for (const bg of BIOME_BG_SRCS) {
-    getLoadedImage(bg);
+  for (const itemIcon of [
+    './assets/items/28.png',
+    './assets/items/74.png',
+    './assets/items/53.png',
+    './assets/items/49.png',
+  ]) {
+    getLoadedImage(itemIcon);
   }
 }

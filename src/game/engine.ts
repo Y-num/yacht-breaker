@@ -2,85 +2,112 @@ import { sfx } from './audio';
 import {
   ALL_CORE_IDS,
   ALL_RELIC_IDS,
-  CARDS,
-  DROP_BASE_CARDS,
+  BASE_WEAPON_IDS,
   EVOLUTION_RECIPES,
-  MOD_CORES,
-  RELICS,
   SANCTUARY_UPGRADES,
+  WEAPONS,
 } from './catalog';
-import { getUpgradeCost, loadMetaSave, saveMetaSave } from './storage';
+import { formatTimeMMSS, getUpgradeCost, loadMetaSave, saveMetaSave } from './storage';
 import type {
-  CardId,
-  CardInstance,
-  DropChestAnim,
+  ArenaEnemy,
+  ArenaPickup,
+  ArenaProjectile,
+  BlastRing,
+  ChainArc,
+  DraftOption,
   EnemyArchetype,
-  EnemyUnit,
-  EvolutionRecipe,
-  FloatingPopup,
-  LootItem,
+  EquippedWeapon,
+  FloatingDamage,
+  GamePhase,
+  GroundHazard,
+  LaserBolt,
   MetaSaveData,
-  ModCoreId,
   RelicId,
-  RunPhase,
   SanctuaryUpgradeId,
-  VisualLightning,
-  VisualProjectile,
-  VisualSlash,
+  WeaponId,
 } from './types';
 
-export const MAX_LOOT_BAG = 8;
-export const MAX_SOCKETS_PER_CARD = 2;
+export const ARENA_W = 2200;
+export const ARENA_H = 2200;
+export const MAX_SOCKETS = 2;
 
-export class AutoBattlerEngine {
+export class SurvivorEngine {
   public meta: MetaSaveData;
-  public phase: RunPhase = 'sanctuary';
-  public speedMult: 1 | 2 | 3 = 1;
-  public paused = false;
+  public phase: GamePhase = 'sanctuary';
 
-  // Expedition progress
-  public distance = 0;
-  public nextEncounterDist = 16;
-  public prevLastDistance = 0;
-  public prevBestDistance = 0;
-  public passedLastRecord = false;
-  public passedBestRecord = false;
-  public bossesDefeated = 0;
-  public kills = 0;
-  public earnedShardsThisRun = 0;
-  public recordBonusShards = 0;
-
-  // Hero state
-  public heroX = 96;
-  public heroY = 178;
+  // Player state
+  public playerX = ARENA_W / 2;
+  public playerY = ARENA_H / 2;
+  public playerRadius = 18;
+  public facingAngle = 0;
+  public facingLeft = false;
+  public isMoving = false;
   public hp = 120;
   public maxHp = 120;
   public shield = 0;
-  public heroAttackAnim = 0;
-  public heroHitFlash = 0;
-  public isMarching = true;
+  public moveSpeed = 215;
+  public magnetRadius = 125;
+  public invulnTimer = 0;
+  public attackAnim = 0;
+  public dashTimer = 0;
+  public dashCooldown = 0;
+  public dashMaxCooldown = 2.4;
+  public dashDirX = 1;
+  public dashDirY = 0;
+  public orbitAngle = 0;
 
-  // Build state
-  public deck: Array<CardInstance | null> = [];
-  public lootBag: LootItem[] = [];
+  // Progression & Records
+  public elapsedSec = 0;
+  public prevLastTimeSec = 0;
+  public prevBestTimeSec = 0;
+  public passedLastRecord = false;
+  public passedBestRecord = false;
+  public level = 1;
+  public xp = 0;
+  public xpToNext = 20;
+  public kills = 0;
+  public bossesKilled = 0;
+  public earnedShards = 0;
+  public recordBonusShards = 0;
+
+  // Deck & Relics
+  public deck: EquippedWeapon[] = [];
   public relics = new Set<RelicId>();
-  public relicChoices: RelicId[] = [];
-  public forgeAtkBonus = 0; // +0.03 per salvaged item
-  public chaliceStacks = 0; // Blood chalice stacks
-  public totalCastsCount = 0;
+  public draftOptions: DraftOption[] = [];
+  public draftIsChest = false;
+  private pendingDrafts = 0;
+  private totalWeaponFires = 0;
+  public chaliceBonus = 0;
 
-  // Combat entities & visuals
-  public enemies: EnemyUnit[] = [];
-  public projectiles: VisualProjectile[] = [];
-  public slashes: VisualSlash[] = [];
-  public lightnings: VisualLightning[] = [];
-  public popups: FloatingPopup[] = [];
-  public chestAnims: DropChestAnim[] = [];
-  public bannerMessage: { text: string; color: string; timer: number } | null =
-    null;
+  // Arena Entities
+  public enemies: ArenaEnemy[] = [];
+  public projectiles: ArenaProjectile[] = [];
+  public hazards: GroundHazard[] = [];
+  public lasers: LaserBolt[] = [];
+  public chainArcs: ChainArc[] = [];
+  public blastRings: BlastRing[] = [];
+  public pickups: ArenaPickup[] = [];
+  public popups: FloatingDamage[] = [];
+  public banner: { text: string; color: string; timer: number } | null = null;
+  public shakeTimer = 0;
+  public shakeIntensity = 0;
 
+  // Inputs
+  public keys = new Set<string>();
+  public joystickVector: { x: number; y: number } | null = null;
+  public joystickVisual: {
+    originX: number;
+    originY: number;
+    curX: number;
+    curY: number;
+  } | null = null;
+
+  // Internal timers
+  private spawnTimer = 0;
   private statusTickTimer = 0;
-  private uidSeq = 1;
+  private nextSpecialSpawnSec = 25;
+  private orbitHitCooldowns = new Map<number, number>();
+  private idSeq = 1;
   private rng: () => number;
 
   public onStateChange?: () => void;
@@ -91,1110 +118,1590 @@ export class AutoBattlerEngine {
   }
 
   private nextUid(prefix: string): string {
-    this.uidSeq += 1;
-    return `${prefix}_${this.uidSeq}`;
+    this.idSeq += 1;
+    return `${prefix}_${this.idSeq}`;
   }
 
   public getMaxDeckSlots(): number {
     return Math.min(6, 4 + (this.meta.upgrades.deck_slots ?? 0));
   }
 
+  public getWaveNumber(): number {
+    return Math.floor(this.elapsedSec / 20) + 1;
+  }
+
   public buySanctuaryUpgrade(id: SanctuaryUpgradeId): boolean {
     const def = SANCTUARY_UPGRADES.find((u) => u.id === id);
     if (!def) return false;
-    const curLv = this.meta.upgrades[id] ?? 0;
-    if (curLv >= def.maxLevel) return false;
-    const cost = getUpgradeCost(id, curLv);
+    const lv = this.meta.upgrades[id] ?? 0;
+    if (lv >= def.maxLevel) return false;
+    const cost = getUpgradeCost(id, lv);
     if (this.meta.soulShards < cost) return false;
 
     this.meta.soulShards -= cost;
-    this.meta.upgrades[id] = curLv + 1;
+    this.meta.upgrades[id] = lv + 1;
     saveMetaSave(this.meta);
-    sfx.playMerge();
+    sfx.playLevelUp();
     this.onStateChange?.();
     return true;
   }
 
-  public createCardInstance(cardId: CardId, stars: 1 | 2 | 3 = 1): CardInstance {
-    const def = CARDS[cardId];
-    this.recordCardDiscovery(cardId);
-    return {
-      uid: this.nextUid('card'),
-      cardId,
-      stars,
-      cores: [],
-      cdRemaining: def.cooldown * 0.6,
-      cdTotal: def.cooldown,
-      buffNextMult: 1,
-      flashTimer: 0,
-    };
-  }
-
-  private recordCardDiscovery(cardId: CardId): void {
-    if (!this.meta.discoveredCards.includes(cardId)) {
-      this.meta.discoveredCards.push(cardId);
-    }
-  }
-
-  private recordCoreDiscovery(coreId: ModCoreId): void {
-    if (!this.meta.discoveredCores.includes(coreId)) {
-      this.meta.discoveredCores.push(coreId);
-    }
-  }
-
-  public startExpedition(): void {
-    this.phase = 'expedition';
-    this.paused = false;
-    this.distance = 0;
-    this.nextEncounterDist = 15;
-    this.prevLastDistance = this.meta.lastDistance;
-    this.prevBestDistance = this.meta.bestDistance;
-    this.passedLastRecord = this.prevLastDistance <= 0;
-    this.passedBestRecord = this.prevBestDistance <= 0;
-    this.bossesDefeated = 0;
-    this.kills = 0;
-    this.earnedShardsThisRun = 0;
-    this.recordBonusShards = 0;
+  public startRun(): void {
+    this.phase = 'combat';
+    this.playerX = ARENA_W / 2;
+    this.playerY = ARENA_H / 2;
+    this.facingAngle = 0;
+    this.facingLeft = false;
+    this.isMoving = false;
 
     const vitLv = this.meta.upgrades.vitality ?? 0;
-    this.maxHp = 125 + vitLv * 25;
+    const moveLv = this.meta.upgrades.move_magnet ?? 0;
+
+    this.maxHp = 120 + vitLv * 25;
     this.hp = this.maxHp;
     this.shield = 0;
-    this.heroAttackAnim = 0;
-    this.heroHitFlash = 0;
-    this.isMarching = true;
+    this.moveSpeed = 218 * (1 + moveLv * 0.06);
+    this.magnetRadius = 130 * (1 + moveLv * 0.2);
+    this.invulnTimer = 0;
+    this.attackAnim = 0;
+    this.dashTimer = 0;
+    this.dashCooldown = 0;
+    this.dashMaxCooldown = 2.3;
+    this.orbitAngle = 0;
 
-    const slotCount = this.getMaxDeckSlots();
-    this.deck = Array.from({ length: slotCount }, () => null);
-    this.deck[0] = this.createCardInstance('iron_sword', 1);
-    this.deck[1] = this.createCardInstance('hunter_bow', 1);
+    this.elapsedSec = 0;
+    this.prevLastTimeSec = this.meta.lastTimeSec;
+    this.prevBestTimeSec = this.meta.bestTimeSec;
+    this.passedLastRecord = this.prevLastTimeSec <= 0;
+    this.passedBestRecord = this.prevBestTimeSec <= 0;
 
-    this.lootBag = [];
-    const starterCores = this.meta.upgrades.starter_core ?? 0;
-    for (let i = 0; i < starterCores; i++) {
-      const cId = ALL_CORE_IDS[Math.floor(this.rng() * ALL_CORE_IDS.length)];
-      this.recordCoreDiscovery(cId);
-      this.lootBag.push({
-        uid: this.nextUid('loot'),
-        kind: 'core',
-        coreId: cId,
-      });
+    this.level = 1;
+    this.xp = 0;
+    this.xpToNext = 18;
+    this.kills = 0;
+    this.bossesKilled = 0;
+    this.earnedShards = 0;
+    this.recordBonusShards = 0;
+    this.chaliceBonus = 0;
+    this.totalWeaponFires = 0;
+    this.pendingDrafts = 0;
+
+    // Equip starter weapon (+ starter cores if unlocked)
+    const starterWeapon = this.createEquippedWeapon('iron_sword');
+    const starterCoreCount = Math.min(2, this.meta.upgrades.starter_core ?? 0);
+    for (let i = 0; i < starterCoreCount; i++) {
+      const c = ALL_CORE_IDS[Math.floor(this.rng() * ALL_CORE_IDS.length)];
+      starterWeapon.cores.push(c);
     }
+    this.recomputeWeaponCooldown(starterWeapon);
+    this.deck = [starterWeapon];
 
     this.relics = new Set<RelicId>();
-    this.relicChoices = [];
-    this.forgeAtkBonus = 0;
-    this.chaliceStacks = 0;
-    this.totalCastsCount = 0;
-
+    this.draftOptions = [];
     this.enemies = [];
     this.projectiles = [];
-    this.slashes = [];
-    this.lightnings = [];
+    this.hazards = [];
+    this.lasers = [];
+    this.chainArcs = [];
+    this.blastRings = [];
+    this.pickups = [];
     this.popups = [];
-    this.chestAnims = [];
-    this.bannerMessage = null;
+    this.banner = null;
+    this.shakeTimer = 0;
+    this.spawnTimer = 0.2;
     this.statusTickTimer = 0;
+    this.nextSpecialSpawnSec = 25;
+    this.orbitHitCooldowns.clear();
+    this.clearTransientInputs();
 
-    saveMetaSave(this.meta);
+    // Spawn an initial small pack so action starts within 1 second!
+    for (let i = 0; i < 4; i++) {
+      this.spawnEnemy('slime');
+    }
+
     this.onStateChange?.();
   }
 
-  public setSpeed(mult: 1 | 2 | 3): void {
-    this.speedMult = mult;
-    this.onStateChange?.();
+  public clearTransientInputs(): void {
+    this.joystickVector = null;
+    this.joystickVisual = null;
+  }
+
+  public createEquippedWeapon(weaponId: WeaponId): EquippedWeapon {
+    if (!this.meta.discoveredWeapons.includes(weaponId)) {
+      this.meta.discoveredWeapons.push(weaponId);
+      saveMetaSave(this.meta);
+    }
+    const def = WEAPONS[weaponId];
+    const w: EquippedWeapon = {
+      uid: this.nextUid('wpn'),
+      weaponId,
+      stars: 1,
+      cores: [],
+      cdRemaining: 0.25,
+      cdTotal: def.cooldown,
+      flashTimer: 0,
+    };
+    this.recomputeWeaponCooldown(w);
+    return w;
+  }
+
+  public recomputeWeaponCooldown(w: EquippedWeapon): void {
+    const def = WEAPONS[w.weaponId];
+    const hasteCores = w.cores.filter((c) => c === 'core_haste').length;
+    const sanctHaste = 1 - (this.meta.upgrades.haste_mastery ?? 0) * 0.06;
+    const gearMult = this.relics.has('perpetual_gear') ? 0.82 : 1.0;
+    const starSpeed = w.stars === 3 ? 0.86 : w.stars === 2 ? 0.93 : 1.0;
+
+    w.cdTotal = Math.max(
+      0.24,
+      Number(
+        (
+          def.cooldown *
+          Math.pow(0.75, hasteCores) *
+          sanctHaste *
+          gearMult *
+          starSpeed
+        ).toFixed(2)
+      )
+    );
+    w.cdRemaining = Math.min(w.cdRemaining, w.cdTotal);
   }
 
   public togglePause(): void {
-    if (this.phase !== 'expedition') return;
-    this.paused = !this.paused;
+    if (this.phase === 'combat') {
+      this.phase = 'paused';
+      this.clearTransientInputs();
+      this.onStateChange?.();
+    } else if (this.phase === 'paused') {
+      this.phase = 'combat';
+      this.onStateChange?.();
+    }
+  }
+
+  public retreatRun(): void {
+    if (this.phase === 'combat' || this.phase === 'paused') {
+      this.finishRun();
+    }
+  }
+
+  public returnToSanctuary(): void {
+    this.phase = 'sanctuary';
+    this.clearTransientInputs();
     this.onStateChange?.();
   }
 
-  // ==========================================
-  // DECK, SOCKET, MERGE & EVOLUTION OPERATIONS
-  // ==========================================
+  public triggerDash(): void {
+    if (this.phase !== 'combat' || this.dashCooldown > 0) return;
 
-  public equipLootCard(lootUid: string, targetSlot?: number): boolean {
-    const idx = this.lootBag.findIndex((i) => i.uid === lootUid && i.kind === 'card');
-    if (idx === -1) return false;
-    const item = this.lootBag[idx];
-    if (item.kind !== 'card') return false;
-
-    let slot = targetSlot;
-    if (slot === undefined) {
-      slot = this.deck.findIndex((s) => s === null);
-      if (slot === -1) slot = this.deck.length - 1;
+    const mv = this.getMoveVector();
+    if (mv.x !== 0 || mv.y !== 0) {
+      this.dashDirX = mv.x;
+      this.dashDirY = mv.y;
+    } else {
+      this.dashDirX = Math.cos(this.facingAngle);
+      this.dashDirY = Math.sin(this.facingAngle);
     }
-    if (slot < 0 || slot >= this.deck.length) return false;
 
-    const displaced = this.deck[slot];
-    this.lootBag.splice(idx, 1);
-    this.deck[slot] = item.card;
-    this.recomputeCardCooldownTotal(item.card);
+    this.dashTimer = 0.22;
+    this.invulnTimer = Math.max(this.invulnTimer, 0.4);
+    const cdMult = this.relics.has('wind_boots') ? 0.65 : 1.0;
+    this.dashCooldown = this.dashMaxCooldown * cdMult;
 
-    if (displaced) {
-      this.lootBag.push({
-        uid: this.nextUid('loot'),
-        kind: 'card',
-        card: displaced,
+    sfx.playDash();
+    this.blastRings.push({
+      x: this.playerX,
+      y: this.playerY,
+      radius: 75,
+      color: '#38bdf8',
+      life: 0.2,
+      maxLife: 0.2,
+    });
+
+    // Perpetual Gear relic: dashing triggers all weapons at once!
+    if (this.relics.has('perpetual_gear')) {
+      for (let i = 0; i < this.deck.length; i++) {
+        this.fireWeapon(i, true);
+      }
+    }
+  }
+
+  // ==========================================
+  // DRAFT & BUILD EVOLUTION SYSTEM
+  // ==========================================
+
+  public openDraft(isChest: boolean): void {
+    this.draftIsChest = isChest;
+    this.draftOptions = this.generateDraftOptions(isChest);
+    this.phase = 'draft';
+    this.clearTransientInputs();
+    sfx.playLevelUp();
+    this.onStateChange?.();
+  }
+
+  public generateDraftOptions(isChest: boolean): DraftOption[] {
+    const candidates: DraftOption[] = [];
+
+    // 1. Always surface any ready Mythic Evolution!
+    for (let i = 0; i < this.deck.length; i++) {
+      const w = this.deck[i];
+      const recipe = EVOLUTION_RECIPES.find(
+        (r) => r.baseWeaponId === w.weaponId && w.cores.includes(r.requiredCoreId)
+      );
+      if (recipe) {
+        candidates.push({
+          uid: this.nextUid('opt_evo'),
+          kind: 'evolution',
+          slotIndex: i,
+          recipe,
+        });
+      }
+    }
+
+    // 2. Weapon star upgrades for equipped weapons (< 3 stars)
+    for (let i = 0; i < this.deck.length; i++) {
+      const w = this.deck[i];
+      if (w.stars < 3) {
+        candidates.push({
+          uid: this.nextUid('opt_upg'),
+          kind: 'weapon_upgrade',
+          slotIndex: i,
+          weaponId: w.weaponId,
+          nextStars: (w.stars + 1) as 2 | 3,
+        });
+      }
+    }
+
+    // 3. New weapons if deck has free slots
+    if (this.deck.length < this.getMaxDeckSlots()) {
+      const equippedBaseOrEvo = new Set(this.deck.map((d) => d.weaponId));
+      const availableNew = BASE_WEAPON_IDS.filter((id) => !equippedBaseOrEvo.has(id));
+      for (const wId of availableNew) {
+        candidates.push({
+          uid: this.nextUid('opt_new'),
+          kind: 'weapon_new',
+          weaponId: wId,
+        });
+      }
+    }
+
+    // 4. Socketable Mod Cores targeting equipped weapons with open sockets (< 2)
+    const socketableSlots = this.deck
+      .map((w, idx) => ({ w, idx }))
+      .filter(({ w }) => w.cores.length < MAX_SOCKETS);
+
+    if (socketableSlots.length > 0) {
+      const shuffledCores = [...ALL_CORE_IDS].sort(() => this.rng() - 0.5);
+      for (const coreId of shuffledCores.slice(0, 4)) {
+        // Prefer pairing an evolution-matching core with its matching weapon if present!
+        let pickedTarget =
+          socketableSlots.find(({ w }) =>
+            EVOLUTION_RECIPES.some(
+              (r) => r.baseWeaponId === w.weaponId && r.requiredCoreId === coreId
+            )
+          ) ?? socketableSlots[Math.floor(this.rng() * socketableSlots.length)];
+
+        const triggersEvoHint = EVOLUTION_RECIPES.some(
+          (r) =>
+            r.baseWeaponId === pickedTarget.w.weaponId &&
+            r.requiredCoreId === coreId
+        );
+
+        candidates.push({
+          uid: this.nextUid('opt_core'),
+          kind: 'core_socket',
+          coreId,
+          targetSlotIndex: pickedTarget.idx,
+          triggersEvoHint,
+        });
+      }
+    }
+
+    // 5. Passive Relics (guaranteed candidate on chests, occasional on level-up)
+    const unownedRelics = ALL_RELIC_IDS.filter((r) => !this.relics.has(r));
+    if (unownedRelics.length > 0 && (isChest || this.rng() < 0.35)) {
+      const rId = unownedRelics[Math.floor(this.rng() * unownedRelics.length)];
+      candidates.push({
+        uid: this.nextUid('opt_relic'),
+        kind: 'relic',
+        relicId: rId,
       });
     }
 
-    sfx.playEquip();
-    this.onStateChange?.();
+    // Pull out evolutions first so they are NEVER missed, then shuffle the rest!
+    const evolutions = candidates.filter((c) => c.kind === 'evolution');
+    const others = candidates.filter((c) => c.kind !== 'evolution');
+    for (let i = others.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      [others[i], others[j]] = [others[j], others[i]];
+    }
+
+    const finalOptions: DraftOption[] = [...evolutions.slice(0, 1)];
+    const usedKeys = new Set<string>();
+    for (const opt of others) {
+      if (finalOptions.length >= 3) break;
+      const key =
+        opt.kind === 'weapon_new'
+          ? `w_${opt.weaponId}`
+          : opt.kind === 'weapon_upgrade'
+            ? `u_${opt.slotIndex}`
+            : opt.kind === 'core_socket'
+              ? `c_${opt.coreId}`
+              : opt.kind;
+      if (usedKeys.has(key)) continue;
+      usedKeys.add(key);
+      finalOptions.push(opt);
+    }
+
+    while (finalOptions.length < 3) {
+      finalOptions.push({
+        uid: this.nextUid('opt_heal'),
+        kind: 'heal_boost',
+      });
+    }
+
+    return finalOptions;
+  }
+
+  public selectDraftOption(uid: string): boolean {
+    if (this.phase !== 'draft') return false;
+    const opt = this.draftOptions.find((o) => o.uid === uid);
+    if (!opt) return false;
+
+    switch (opt.kind) {
+      case 'evolution': {
+        const w = this.deck[opt.slotIndex];
+        if (w) {
+          const cIdx = w.cores.indexOf(opt.recipe.requiredCoreId);
+          if (cIdx !== -1) w.cores.splice(cIdx, 1);
+          w.weaponId = opt.recipe.resultWeaponId;
+          w.flashTimer = 1.0;
+          if (!this.meta.discoveredWeapons.includes(w.weaponId)) {
+            this.meta.discoveredWeapons.push(w.weaponId);
+            saveMetaSave(this.meta);
+          }
+          this.recomputeWeaponCooldown(w);
+          const evoDef = WEAPONS[w.weaponId];
+          this.showBanner(`✨ 神話進化！『${evoDef.name}』覚醒!!`, '#fef08a');
+          sfx.playEvolution();
+        }
+        break;
+      }
+
+      case 'weapon_new': {
+        if (this.deck.length < this.getMaxDeckSlots()) {
+          this.deck.push(this.createEquippedWeapon(opt.weaponId));
+          sfx.playLevelUp();
+        }
+        break;
+      }
+
+      case 'weapon_upgrade': {
+        const w = this.deck[opt.slotIndex];
+        if (w) {
+          w.stars = opt.nextStars;
+          w.flashTimer = 0.6;
+          this.recomputeWeaponCooldown(w);
+          sfx.playLevelUp();
+        }
+        break;
+      }
+
+      case 'core_socket': {
+        const w = this.deck[opt.targetSlotIndex];
+        if (w && w.cores.length < MAX_SOCKETS) {
+          w.cores.push(opt.coreId);
+          w.flashTimer = 0.6;
+          this.recomputeWeaponCooldown(w);
+          sfx.playLevelUp();
+        }
+        break;
+      }
+
+      case 'relic': {
+        this.relics.add(opt.relicId);
+        if (opt.relicId === 'thorn_mail') {
+          this.maxHp += 35;
+          this.hp = Math.min(this.maxHp, this.hp + 35);
+        } else if (opt.relicId === 'wind_boots') {
+          this.moveSpeed *= 1.22;
+        } else if (opt.relicId === 'greed_crown') {
+          this.magnetRadius *= 1.6;
+        }
+        for (const w of this.deck) this.recomputeWeaponCooldown(w);
+        sfx.playEvolution();
+        break;
+      }
+
+      case 'heal_boost': {
+        this.maxHp += 15;
+        this.hp = Math.min(this.maxHp, this.hp + Math.round(this.maxHp * 0.4));
+        sfx.playLevelUp();
+        break;
+      }
+    }
+
+    this.draftOptions = [];
+
+    if (this.pendingDrafts > 0) {
+      this.pendingDrafts -= 1;
+      this.openDraft(false);
+    } else {
+      this.phase = 'combat';
+      this.onStateChange?.();
+    }
     return true;
   }
 
-  public unequipDeckCard(slotIndex: number): boolean {
-    const card = this.deck[slotIndex];
-    if (!card) return false;
-    if (this.lootBag.length >= MAX_LOOT_BAG) return false;
-
-    this.deck[slotIndex] = null;
-    this.lootBag.push({
-      uid: this.nextUid('loot'),
-      kind: 'card',
-      card,
-    });
-    sfx.playEquip();
-    this.onStateChange?.();
-    return true;
-  }
-
-  public swapDeckSlots(slotA: number, slotB: number): boolean {
+  public swapDeckOrder(indexA: number, indexB: number): boolean {
     if (
-      slotA < 0 ||
-      slotB < 0 ||
-      slotA >= this.deck.length ||
-      slotB >= this.deck.length ||
-      slotA === slotB
+      indexA < 0 ||
+      indexB < 0 ||
+      indexA >= this.deck.length ||
+      indexB >= this.deck.length ||
+      indexA === indexB
     ) {
       return false;
     }
-    const temp = this.deck[slotA];
-    this.deck[slotA] = this.deck[slotB];
-    this.deck[slotB] = temp;
-    sfx.playEquip();
+    const tmp = this.deck[indexA];
+    this.deck[indexA] = this.deck[indexB];
+    this.deck[indexB] = tmp;
     this.onStateChange?.();
     return true;
-  }
-
-  public socketCoreToDeckCard(lootUid: string, slotIndex: number): boolean {
-    const card = this.deck[slotIndex];
-    if (!card) return false;
-    const idx = this.lootBag.findIndex((i) => i.uid === lootUid && i.kind === 'core');
-    if (idx === -1) return false;
-    const item = this.lootBag[idx];
-    if (item.kind !== 'core') return false;
-
-    this.lootBag.splice(idx, 1);
-
-    if (card.cores.length >= MAX_SOCKETS_PER_CARD) {
-      const removed = card.cores.shift()!;
-      this.lootBag.push({
-        uid: this.nextUid('loot'),
-        kind: 'core',
-        coreId: removed,
-      });
-    }
-
-    card.cores.push(item.coreId);
-    this.recomputeCardCooldownTotal(card);
-    sfx.playEquip();
-    this.onStateChange?.();
-    return true;
-  }
-
-  public unsocketCoreFromDeckCard(slotIndex: number, coreIndex: number): boolean {
-    const card = this.deck[slotIndex];
-    if (!card || coreIndex < 0 || coreIndex >= card.cores.length) return false;
-    if (this.lootBag.length >= MAX_LOOT_BAG) return false;
-
-    const [removed] = card.cores.splice(coreIndex, 1);
-    this.lootBag.push({
-      uid: this.nextUid('loot'),
-      kind: 'core',
-      coreId: removed,
-    });
-    this.recomputeCardCooldownTotal(card);
-    sfx.playEquip();
-    this.onStateChange?.();
-    return true;
-  }
-
-  /** Find a matching card in lootBag that can star-upgrade deck[slotIndex] */
-  public canStarMergeDeckCard(slotIndex: number): string | null {
-    const card = this.deck[slotIndex];
-    if (!card || card.stars >= 3) return null;
-    const match = this.lootBag.find(
-      (item) => item.kind === 'card' && item.card.cardId === card.cardId
-    );
-    return match ? match.uid : null;
-  }
-
-  public starMergeDeckCard(slotIndex: number): boolean {
-    const card = this.deck[slotIndex];
-    if (!card || card.stars >= 3) return false;
-    const lootUid = this.canStarMergeDeckCard(slotIndex);
-    if (!lootUid) return false;
-
-    const idx = this.lootBag.findIndex((i) => i.uid === lootUid);
-    const item = this.lootBag[idx];
-    if (idx === -1 || item.kind !== 'card') return false;
-
-    this.lootBag.splice(idx, 1);
-
-    // Preserve any cores that were on the consumed card if room
-    for (const c of item.card.cores) {
-      if (card.cores.length < MAX_SOCKETS_PER_CARD) {
-        card.cores.push(c);
-      } else if (this.lootBag.length < MAX_LOOT_BAG) {
-        this.lootBag.push({ uid: this.nextUid('loot'), kind: 'core', coreId: c });
-      }
-    }
-
-    card.stars = Math.min(3, card.stars + 1) as 1 | 2 | 3;
-    card.flashTimer = 0.5;
-    this.showBanner(`★${card.stars} ランクアップ！『${CARDS[card.cardId].name}』`, '#facc15');
-    sfx.playMerge();
-    this.onStateChange?.();
-    return true;
-  }
-
-  /** Check if deck[slotIndex] has an available Evolution Recipe via socketed core or lootBag core */
-  public getAvailableEvolution(slotIndex: number): EvolutionRecipe | null {
-    const card = this.deck[slotIndex];
-    if (!card) return null;
-
-    const recipe = EVOLUTION_RECIPES.find((r) => r.baseCardId === card.cardId);
-    if (!recipe) return null;
-
-    const inSocket = card.cores.includes(recipe.requiredCoreId);
-    const inBag = this.lootBag.some(
-      (i) => i.kind === 'core' && i.coreId === recipe.requiredCoreId
-    );
-
-    return inSocket || inBag ? recipe : null;
-  }
-
-  public evolveDeckCard(slotIndex: number): boolean {
-    const card = this.deck[slotIndex];
-    const recipe = this.getAvailableEvolution(slotIndex);
-    if (!card || !recipe) return false;
-
-    // Consume the catalyst core from socket first, otherwise from lootBag
-    const socketIdx = card.cores.indexOf(recipe.requiredCoreId);
-    if (socketIdx !== -1) {
-      card.cores.splice(socketIdx, 1);
-    } else {
-      const bagIdx = this.lootBag.findIndex(
-        (i) => i.kind === 'core' && i.coreId === recipe.requiredCoreId
-      );
-      if (bagIdx === -1) return false;
-      this.lootBag.splice(bagIdx, 1);
-    }
-
-    card.cardId = recipe.resultCardId;
-    card.flashTimer = 0.85;
-    this.recordCardDiscovery(recipe.resultCardId);
-    this.recomputeCardCooldownTotal(card);
-    saveMetaSave(this.meta);
-
-    const newDef = CARDS[recipe.resultCardId];
-    this.showBanner(`✨ 神話進化！『${newDef.name}』誕生!!`, '#fef08a');
-    sfx.playEvolution();
-    this.onStateChange?.();
-    return true;
-  }
-
-  public salvageLootItem(lootUid: string): boolean {
-    const idx = this.lootBag.findIndex((i) => i.uid === lootUid);
-    if (idx === -1) return false;
-    const [removed] = this.lootBag.splice(idx, 1);
-
-    const greedMult = this.relics.has('greed_crown') ? 1.5 : 1.0;
-    const starsMult = removed.kind === 'card' ? removed.card.stars : 1;
-    const atkGain = 0.03 * greedMult * starsMult;
-    this.forgeAtkBonus += atkGain;
-
-    const healAmt = Math.round(this.maxHp * 0.07);
-    this.hp = Math.min(this.maxHp, this.hp + healAmt);
-
-    this.addPopup(
-      this.heroX,
-      this.heroY - 38,
-      `鍛冶 +${Math.round(atkGain * 100)}%ATK / +${healAmt}HP`,
-      '#4ade80',
-      0.95
-    );
-    sfx.playSalvage();
-    this.onStateChange?.();
-    return true;
-  }
-
-  public chooseBossRelic(relicId: RelicId): boolean {
-    if (this.phase !== 'boss_relic') return false;
-    if (!this.relicChoices.includes(relicId)) return false;
-
-    this.relics.add(relicId);
-    this.relicChoices = [];
-    this.hp = Math.min(this.maxHp, Math.round(this.hp + this.maxHp * 0.35));
-    this.phase = 'expedition';
-    sfx.playEvolution();
-    this.showBanner(`遺物獲得：${RELICS[relicId].icon} ${RELICS[relicId].name}`, '#facc15');
-    this.onStateChange?.();
-    return true;
-  }
-
-  private recomputeCardCooldownTotal(card: CardInstance): void {
-    const def = CARDS[card.cardId];
-    const hasteCount = card.cores.filter((c) => c === 'core_haste').length;
-    const hasteFactor = Math.pow(0.75, hasteCount);
-    card.cdTotal = Math.max(0.35, Number((def.cooldown * hasteFactor).toFixed(2)));
-    card.cdRemaining = Math.min(card.cdRemaining, card.cdTotal);
   }
 
   // ==========================================
-  // SIMULATION LOOP
+  // MAIN 60FPS ARENA UPDATE
   // ==========================================
+
+  private getMoveVector(): { x: number; y: number } {
+    let dx = 0;
+    let dy = 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) dy -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) dy += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) dx -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) dx += 1;
+
+    if (dx !== 0 || dy !== 0) {
+      const len = Math.hypot(dx, dy);
+      return { x: dx / len, y: dy / len };
+    }
+    if (this.joystickVector) {
+      return this.joystickVector;
+    }
+    return { x: 0, y: 0 };
+  }
 
   public update(rawDt: number): void {
-    if (this.phase !== 'expedition' || this.paused) return;
+    if (this.phase !== 'combat') return;
+    const dt = Math.min(rawDt, 0.05);
 
-    const clamped = Math.min(rawDt, 0.05) * this.speedMult;
-    // Sub-step when running at 2x/3x speed for crisp accuracy
-    const steps = this.speedMult;
-    const dt = clamped / steps;
+    this.elapsedSec += dt;
+    this.orbitAngle += dt * 3.6;
 
-    for (let s = 0; s < steps; s++) {
-      this.stepSimulation(dt);
-      if (this.phase !== 'expedition') break;
+    // Check Previous & Best survival time records!
+    if (!this.passedLastRecord && this.elapsedSec >= this.prevLastTimeSec) {
+      this.passedLastRecord = true;
+      this.recordBonusShards += 4;
+      this.pickups.push({
+        id: this.idSeq++,
+        kind: 'chest',
+        x: Math.max(80, Math.min(ARENA_W - 80, this.playerX + 90)),
+        y: this.playerY,
+        value: 1,
+        magnetized: false,
+      });
+      this.showBanner(
+        `🎉 前回記録 (${formatTimeMMSS(this.prevLastTimeSec)}) 突破!! 祝福の宝箱出現!`,
+        '#38bdf8'
+      );
+      sfx.playRecordBreak();
+      this.onStateChange?.();
     }
-  }
 
-  private stepSimulation(dt: number): void {
-    // Visual decay timers
-    if (this.heroAttackAnim > 0) this.heroAttackAnim = Math.max(0, this.heroAttackAnim - dt * 2.5);
-    if (this.heroHitFlash > 0) this.heroHitFlash = Math.max(0, this.heroHitFlash - dt * 5);
-    if (this.bannerMessage) {
-      this.bannerMessage.timer -= dt;
-      if (this.bannerMessage.timer <= 0) this.bannerMessage = null;
+    if (!this.passedBestRecord && this.elapsedSec >= this.prevBestTimeSec) {
+      this.passedBestRecord = true;
+      this.recordBonusShards += 6;
+      this.showBanner(
+        `👑 自己最高記録 (${formatTimeMMSS(this.prevBestTimeSec)}) 更新!! +6💎`,
+        '#facc15'
+      );
+      sfx.playRecordBreak();
+      this.onStateChange?.();
     }
-    for (const c of this.deck) {
-      if (c && c.flashTimer > 0) {
-        c.flashTimer = Math.max(0, c.flashTimer - dt * 3);
+
+    // Decay timers
+    if (this.invulnTimer > 0) this.invulnTimer -= dt;
+    if (this.attackAnim > 0) this.attackAnim = Math.max(0, this.attackAnim - dt * 3);
+    if (this.dashCooldown > 0) this.dashCooldown = Math.max(0, this.dashCooldown - dt);
+    if (this.shakeTimer > 0) this.shakeTimer -= dt;
+    if (this.banner) {
+      this.banner.timer -= dt;
+      if (this.banner.timer <= 0) this.banner = null;
+    }
+
+    // Gentle passive regen from vitality upgrade
+    const vitLv = this.meta.upgrades.vitality ?? 0;
+    if (vitLv > 0 && this.hp < this.maxHp) {
+      this.hp = Math.min(this.maxHp, this.hp + vitLv * 0.35 * dt);
+    }
+
+    // Player Movement
+    if (this.dashTimer > 0) {
+      this.dashTimer -= dt;
+      const spd = this.moveSpeed * 2.85;
+      this.playerX += this.dashDirX * spd * dt;
+      this.playerY += this.dashDirY * spd * dt;
+      this.isMoving = true;
+    } else {
+      const mv = this.getMoveVector();
+      if (mv.x !== 0 || mv.y !== 0) {
+        this.playerX += mv.x * this.moveSpeed * dt;
+        this.playerY += mv.y * this.moveSpeed * dt;
+        this.facingAngle = Math.atan2(mv.y, mv.x);
+        if (Math.abs(mv.x) > 0.08) {
+          this.facingLeft = mv.x < 0;
+        }
+        this.isMoving = true;
+      } else {
+        this.isMoving = false;
       }
     }
 
-    this.updateVisualEffects(dt);
+    this.playerX = Math.max(36, Math.min(ARENA_W - 36, this.playerX));
+    this.playerY = Math.max(36, Math.min(ARENA_H - 36, this.playerY));
 
-    // Marching vs Combat
-    if (this.enemies.length === 0) {
-      this.isMarching = true;
-      const marchSpeed = this.relics.has('wind_boots') ? 23 : 18;
-      this.distance += marchSpeed * dt;
-
-      // Check Last Run & Best Run record milestones!
-      if (!this.passedLastRecord && this.distance >= this.prevLastDistance) {
-        this.passedLastRecord = true;
-        this.recordBonusShards += 3;
-        const heal = Math.round(this.maxHp * 0.2);
-        this.hp = Math.min(this.maxHp, this.hp + heal);
-        this.grantRandomLoot(true);
-        this.showBanner(
-          `🚩 前回記録 (${this.prevLastDistance}m) 突破!! +3💎 & レア戦利品!`,
-          '#38bdf8'
-        );
-        sfx.playRecordBreak();
-        this.onStateChange?.();
-      }
-
-      if (!this.passedBestRecord && this.distance >= this.prevBestDistance) {
-        this.passedBestRecord = true;
-        this.recordBonusShards += 5;
-        this.showBanner(
-          `👑 自己最高記録 (${this.prevBestDistance}m) 更新!! +5💎`,
-          '#facc15'
-        );
-        sfx.playRecordBreak();
-        this.onStateChange?.();
-      }
-
-      if (this.distance >= this.nextEncounterDist) {
-        this.spawnEncounter();
-      }
-      return;
-    }
-
-    this.isMarching = false;
-
-    // Update Deck Cooldowns
-    let globalCdRate = 1.0;
-    if (this.relics.has('wind_boots')) globalCdRate += 0.18;
-    if (this.relics.has('berserk_torc') && this.hp <= this.maxHp * 0.6) {
-      globalCdRate += 0.45;
-    }
+    // Update Weapon Deck Cooldowns & Continuous Orbitals
+    const berserkSpeed =
+      this.relics.has('berserk_torc') && this.hp <= this.maxHp * 0.6 ? 1.4 : 1.0;
 
     for (let i = 0; i < this.deck.length; i++) {
-      const card = this.deck[i];
-      if (!card) continue;
-      this.recomputeCardCooldownTotal(card);
-      card.cdRemaining -= dt * globalCdRate;
-      if (card.cdRemaining <= 0) {
-        card.cdRemaining += card.cdTotal;
-        this.triggerDeckSkill(i, false);
-        if (this.enemies.length === 0) break;
+      const w = this.deck[i];
+      if (w.flashTimer > 0) w.flashTimer = Math.max(0, w.flashTimer - dt * 3);
+      w.cdRemaining -= dt * berserkSpeed;
+      if (w.cdRemaining <= 0) {
+        w.cdRemaining += w.cdTotal;
+        this.fireWeapon(i, false);
+      }
+      if (w.weaponId === 'iron_shield' || w.weaponId === 'evo_aegis') {
+        this.updateOrbitalShieldCollision(w, dt);
       }
     }
 
-    // Status ticks every 1.0s
+    // Status DoT ticks every 0.8s
     this.statusTickTimer += dt;
-    if (this.statusTickTimer >= 1.0) {
-      this.statusTickTimer -= 1.0;
-      this.applyStatusTicks();
+    if (this.statusTickTimer >= 0.8) {
+      this.statusTickTimer -= 0.8;
+      this.tickEnemyStatuses();
     }
 
-    // Enemy movement & attacks
+    this.updateSpawner(dt);
     this.updateEnemies(dt);
+    this.updateProjectiles(dt);
+    this.updateHazardsAndVisuals(dt);
+    this.updatePickups(dt);
   }
 
-  private triggerDeckSkill(slotIndex: number, isBonusChain: boolean): void {
-    const card = this.deck[slotIndex];
-    if (!card || this.enemies.length === 0) return;
+  // ==========================================
+  // WEAPON FIRING & SYNERGY TRIGGERS
+  // ==========================================
 
-    const def = CARDS[card.cardId];
-    card.flashTimer = 0.35;
-    this.heroAttackAnim = 1.0;
-    this.totalCastsCount += 1;
+  public getOrbitalPositions(
+    w: EquippedWeapon
+  ): Array<{ x: number; y: number; radius: number; sprite: string }> {
+    const def = WEAPONS[w.weaponId];
+    const multiCount = w.cores.filter((c) => c === 'core_multi').length;
+    const giantCount = w.cores.filter((c) => c === 'core_giant').length;
+    const count = def.projectiles + multiCount * 2 + (w.stars - 1);
+    const orbitR = 68 * def.areaScale * (1 + giantCount * 0.25);
+    const hitR = 18 * def.areaScale * (1 + giantCount * 0.35);
 
-    sfx.playSkillCast(def.tag);
+    const out: Array<{ x: number; y: number; radius: number; sprite: string }> = [];
+    for (let i = 0; i < count; i++) {
+      const a = this.orbitAngle * (w.weaponId === 'evo_aegis' ? 1.45 : 1.0) + (i * Math.PI * 2) / count;
+      out.push({
+        x: this.playerX + Math.cos(a) * orbitR,
+        y: this.playerY + Math.sin(a) * orbitR,
+        radius: hitR,
+        sprite: def.sprite,
+      });
+    }
+    return out;
+  }
 
-    // Perpetual Gear relic: every 8 casts, reduce all CDs by 50%
-    if (
-      !isBonusChain &&
-      this.relics.has('perpetual_gear') &&
-      this.totalCastsCount % 8 === 0
-    ) {
-      for (const c of this.deck) {
-        if (c) c.cdRemaining *= 0.5;
-      }
-      this.addPopup(this.heroX, this.heroY - 46, '⚙️ 永久機関加速!!', '#38bdf8', 1.05);
+  private updateOrbitalShieldCollision(w: EquippedWeapon, dt: number): void {
+    for (const [eId, cd] of this.orbitHitCooldowns.entries()) {
+      if (cd - dt <= 0) this.orbitHitCooldowns.delete(eId);
+      else this.orbitHitCooldowns.set(eId, cd - dt);
     }
 
-    // Other cards reactive to ANY cast (Arcane Tome / Meteor Staff)
-    if (!isBonusChain) {
-      for (let j = 0; j < this.deck.length; j++) {
-        if (j === slotIndex) continue;
-        const other = this.deck[j];
-        if (!other) continue;
-        if (other.cardId === 'arcane_tome') {
-          other.cdRemaining = Math.max(0, other.cdRemaining - 0.45);
-        } else if (other.cardId === 'evo_meteor_staff') {
-          other.cdRemaining = Math.max(0, other.cdRemaining - 0.3);
+    const orbitals = this.getOrbitalPositions(w);
+    const dmg = this.computeWeaponDamage(w);
+    const ignite = w.cores.filter((c) => c === 'core_ignite').length;
+    const venom = w.cores.filter((c) => c === 'core_venom').length * 3;
+    const chains = w.cores.filter((c) => c === 'core_chain').length;
+
+    for (const orb of orbitals) {
+      for (const e of [...this.enemies]) {
+        if (e.hp <= 0 || this.orbitHitCooldowns.has(e.id)) continue;
+        const d = Math.hypot(e.x - orb.x, e.y - orb.y);
+        if (d <= orb.radius + e.radius) {
+          this.orbitHitCooldowns.set(e.id, 0.38);
+          const ang = Math.atan2(e.y - this.playerY, e.x - this.playerX);
+          this.applyHitWithMods(
+            e,
+            dmg,
+            WEAPONS[w.weaponId].color,
+            Math.cos(ang) * 240,
+            Math.sin(ang) * 240,
+            ignite,
+            venom,
+            chains,
+            0
+          );
         }
       }
-
-      // Check left neighbor reactive passives (Venom Dagger / Reaper Fang triggers when right neighbor fires!)
-      const leftNeighbor = slotIndex > 0 ? this.deck[slotIndex - 1] : null;
-      if (
-        leftNeighbor &&
-        (leftNeighbor.cardId === 'venom_dagger' ||
-          leftNeighbor.cardId === 'evo_reaper_fang')
-      ) {
-        this.fireFollowUpPoisonDart(leftNeighbor);
-      }
     }
+  }
 
-    // Star multiplier
-    const starMult = card.stars === 3 ? 2.25 : card.stars === 2 ? 1.55 : 1.0;
+  private computeWeaponDamage(w: EquippedWeapon): number {
+    const def = WEAPONS[w.weaponId];
+    const starMult = w.stars === 3 ? 2.15 : w.stars === 2 ? 1.5 : 1.0;
+    const sanctAtk = 1 + (this.meta.upgrades.attack_power ?? 0) * 0.12;
+    const giantBoost = 1 + w.cores.filter((c) => c === 'core_giant').length * 0.2;
+    const barrierBoost = 1 + w.cores.filter((c) => c === 'core_barrier').length * 0.2;
+    const berserkAtk =
+      this.relics.has('berserk_torc') && this.hp <= this.maxHp * 0.6 ? 1.25 : 1.0;
 
-    // Global & Relic multipliers
-    const sanctAtkMult = 1 + (this.meta.upgrades.attack_power ?? 0) * 0.12;
-    let totalAtkMult =
-      starMult *
-      sanctAtkMult *
-      (1 + this.forgeAtkBonus + this.chaliceStacks * 0.01) *
-      card.buffNextMult;
-    card.buffNextMult = 1; // consume buff
-
+    let anvilMult = 1.0;
     if (this.relics.has('ancient_anvil')) {
-      const socketedCards = this.deck.filter((c) => c && c.cores.length > 0).length;
-      totalAtkMult *= 1 + socketedCards * 0.18;
+      const totalCores = this.deck.reduce((sum, item) => sum + item.cores.length, 0);
+      anvilMult = 1 + totalCores * 0.16;
     }
 
-    if (this.relics.has('chain_prism')) {
-      const left = slotIndex > 0 ? this.deck[slotIndex - 1] : null;
-      const right = slotIndex < this.deck.length - 1 ? this.deck[slotIndex + 1] : null;
-      const diffLeft = left && CARDS[left.cardId].tag !== def.tag;
-      const diffRight = right && CARDS[right.cardId].tag !== def.tag;
-      if (diffLeft || diffRight) {
-        totalAtkMult *= 1.3;
+    return Math.max(
+      1,
+      Math.round(
+        def.baseDamage *
+          starMult *
+          sanctAtk *
+          giantBoost *
+          barrierBoost *
+          berserkAtk *
+          anvilMult *
+          (1 + this.chaliceBonus)
+      )
+    );
+  }
+
+  private fireWeapon(slotIndex: number, isChainTrigger: boolean): void {
+    const w = this.deck[slotIndex];
+    if (!w) return;
+    const def = WEAPONS[w.weaponId];
+
+    w.flashTimer = 0.35;
+    this.attackAnim = 1.0;
+
+    if (!isChainTrigger) {
+      this.totalWeaponFires += 1;
+
+      // Haste core accelerates right neighbor
+      const hasteCount = w.cores.filter((c) => c === 'core_haste').length;
+      const right = this.deck[slotIndex + 1];
+      if (hasteCount > 0 && right) {
+        right.cdRemaining = Math.max(0, right.cdRemaining - 0.28 * hasteCount);
       }
-    }
 
-    // Inspect socketed cores
-    const multiCount = card.cores.filter((c) => c === 'core_multi').length;
-    const hasteCount = card.cores.filter((c) => c === 'core_haste').length;
-    const venomCount = card.cores.filter((c) => c === 'core_venom').length;
-    const igniteCount = card.cores.filter((c) => c === 'core_ignite').length;
-    const chainCount = card.cores.filter((c) => c === 'core_chain').length;
-    const vampCount = card.cores.filter((c) => c === 'core_vamp').length;
-    const critCount = card.cores.filter((c) => c === 'core_crit').length;
-    const barrierCount = card.cores.filter((c) => c === 'core_barrier').length;
-
-    // Self-damage (Blood Blade)
-    if (def.selfDamage > 0) {
-      this.hp = Math.max(1, this.hp - def.selfDamage);
-      this.addPopup(this.heroX, this.heroY - 22, `-${def.selfDamage}`, '#fb7185', 0.85);
-      // Blood blade self-harm chain: accelerate all blood_blades
-      for (const c of this.deck) {
-        if (c && c.cardId === 'blood_blade') {
-          c.cdRemaining = Math.max(0, c.cdRemaining - 0.35);
-        }
+      // Left neighbor Venom Dagger / Reaper Fang auto-follow-up!
+      const left = slotIndex > 0 ? this.deck[slotIndex - 1] : undefined;
+      if (
+        left &&
+        (left.weaponId === 'venom_dagger' || left.weaponId === 'evo_reaper_fang')
+      ) {
+        this.fireWeapon(slotIndex - 1, true);
       }
-    }
 
-    // Shield & Heal gain
-    const shieldGain =
-      Math.round(def.shieldGain * starMult) + barrierCount * 14;
-    if (shieldGain > 0) {
-      this.shield += shieldGain;
-      this.addPopup(
-        this.heroX + 12,
-        this.heroY - 30,
-        `🛡️+${shieldGain}`,
-        '#34d399',
-        0.9
-      );
-    }
-
-    const healGain = Math.round(def.healGain * starMult);
-    if (healGain > 0) {
-      this.healHero(healGain, card.cardId === 'evo_blood_scythe');
-    }
-
-    // Haste core neighbor acceleration & Right-neighbor buffs (Holy Bell / Spiked Buckler / Aegis)
-    const rightNeighbor =
-      slotIndex < this.deck.length - 1 ? this.deck[slotIndex + 1] : null;
-    if (rightNeighbor) {
-      if (hasteCount > 0) {
-        rightNeighbor.cdRemaining = Math.max(
-          0,
-          rightNeighbor.cdRemaining - 0.3 * hasteCount
-        );
-      }
-      if (card.cardId === 'holy_bell' || card.cardId === 'evo_aegis') {
-        rightNeighbor.buffNextMult = Math.max(rightNeighbor.buffNextMult, 1.5);
-      } else if (card.cardId === 'spiked_buckler') {
-        rightNeighbor.buffNextMult = Math.max(rightNeighbor.buffNextMult, 1.35);
-      }
-    }
-
-    // Compute Hits & Damage
-    const hits = def.hits + multiCount;
-    const multiPenalty = multiCount > 0 ? Math.pow(0.78, multiCount) : 1.0;
-    const igniteBoost = igniteCount > 0 ? 1 + igniteCount * 0.2 : 1.0;
-    const isAoe = def.aoe || igniteCount > 0;
-
-    let rawHitDmg = def.baseDamage * totalAtkMult * multiPenalty * igniteBoost;
-
-    // Shield bash scaling (Iron Shield / Aegis)
-    if (card.cardId === 'iron_shield') {
-      rawHitDmg += this.shield * 0.5;
-    } else if (card.cardId === 'evo_aegis') {
-      rawHitDmg += this.shield * 1.0;
-    }
-
-    const alchBonus = this.relics.has('alchemist_vial') ? 2 : 0;
-    const poisonAdd =
-      def.poisonApply + venomCount * 3 + (def.poisonApply > 0 || venomCount > 0 ? alchBonus : 0);
-    const burnAdd =
-      def.burnApply + igniteCount * 3 + (def.burnApply > 0 || igniteCount > 0 ? alchBonus : 0);
-    const shockAdd =
-      def.shockApply + chainCount * 2 + (def.shockApply > 0 || chainCount > 0 ? alchBonus : 0);
-
-    const critChance = Math.min(0.95, 0.08 + def.critBonus + critCount * 0.3);
-    const critMult = 1.65 + critCount * 0.6;
-
-    let totalDealt = 0;
-
-    for (let h = 0; h < hits; h++) {
-      if (this.enemies.length === 0) break;
-
-      const targets = isAoe ? [...this.enemies] : [this.enemies[0]];
-
-      for (const target of targets) {
-        if (target.hp <= 0) continue;
-
-        let dmg = rawHitDmg;
-
-        // Conditional synergies!
-        if (card.cardId === 'thunder_lance' && target.shock > 0) {
-          dmg *= 1.6;
-        }
-        if (card.cardId === 'plague_flask' && target.poison > 0) {
-          dmg += target.poison * 3 * starMult;
-        }
-        if (card.cardId === 'evo_reaper_fang' && target.poison > 0) {
-          dmg += target.poison * 4 * starMult;
-        }
-
-        let isCrit = this.rng() < critChance;
-        if (card.cardId === 'evo_laevateinn' && target.burn > 0) {
-          dmg *= 1.8;
-          isCrit = true;
-        }
-
-        if (isCrit) {
-          dmg *= critMult;
-          this.onCritTriggered();
-        }
-
-        // Apply statuses
-        if (poisonAdd > 0) target.poison += poisonAdd;
-        if (burnAdd > 0) target.burn += burnAdd;
-        if (shockAdd > 0) target.shock += shockAdd;
-
-        const dealt = this.damageEnemy(target, Math.max(1, Math.round(dmg)), def.color, isCrit);
-        totalDealt += dealt;
-
-        // Spawn visual projectile / slash
-        if (isAoe) {
-          this.slashes.push({
-            x: target.x,
-            y: target.y,
-            radius: target.radius + 22,
-            color: def.color,
-            life: 0.24,
-            maxLife: 0.24,
-          });
-        } else {
-          this.projectiles.push({
-            x: this.heroX + 16,
-            y: this.heroY - 12,
-            tx: target.x,
-            ty: target.y,
-            progress: 0,
-            speed: 6.5,
-            color: def.color,
-            size: 7,
-            arcHeight: def.id.includes('bow') || def.id === 'evo_astra' ? 28 : 6,
-          });
-        }
-
-        // Chain lightning (core_chain or evo_astra)
-        const totalChains = chainCount + (card.cardId === 'evo_astra' ? 1 : 0);
-        if (totalChains > 0 && this.enemies.length > 1) {
-          const others = this.enemies.filter((e) => e.id !== target.id && e.hp > 0);
-          for (let c = 0; c < Math.min(totalChains, others.length); c++) {
-            const bounceTarget = others[c];
-            bounceTarget.shock += 2 + alchBonus;
-            const chainDmg = Math.max(1, Math.round(dmg * 0.6));
-            totalDealt += this.damageEnemy(bounceTarget, chainDmg, '#facc15', false);
-            this.lightnings.push({
-              points: [
-                { x: target.x, y: target.y },
-                {
-                  x: (target.x + bounceTarget.x) / 2,
-                  y: Math.min(target.y, bounceTarget.y) - 18,
-                },
-                { x: bounceTarget.x, y: bounceTarget.y },
-              ],
-              color: '#fef08a',
-              life: 0.22,
-              maxLife: 0.22,
-            });
+      // Arcane Tome triggers free volley every 4 weapon fires!
+      if (this.totalWeaponFires % 4 === 0) {
+        for (let j = 0; j < this.deck.length; j++) {
+          if (j !== slotIndex && this.deck[j].weaponId === 'arcane_tome') {
+            this.fireWeapon(j, true);
           }
         }
       }
     }
 
-    // Lifesteal from Vamp Core
-    if (vampCount > 0 && totalDealt > 0) {
-      const vampHeal = Math.max(1, Math.round(totalDealt * 0.2 * vampCount));
-      this.healHero(vampHeal, card.cardId === 'evo_blood_scythe');
+    const multiCount = w.cores.filter((c) => c === 'core_multi').length;
+    const giantCount = w.cores.filter((c) => c === 'core_giant').length;
+    const igniteCount = w.cores.filter((c) => c === 'core_ignite').length;
+    const chainCount =
+      w.cores.filter((c) => c === 'core_chain').length +
+      (w.weaponId === 'evo_astra' ? 2 : 0);
+    const venomAmount =
+      w.cores.filter((c) => c === 'core_venom').length * 4 +
+      (w.weaponId === 'venom_dagger' ? 3 : w.weaponId === 'evo_reaper_fang' ? 7 : 0);
+    const vampRatio =
+      w.cores.filter((c) => c === 'core_vamp').length * 0.08 +
+      (w.weaponId === 'blood_blade' ? 0.08 : w.weaponId === 'evo_blood_scythe' ? 0.16 : 0);
+    const barrierCount = w.cores.filter((c) => c === 'core_barrier').length;
+
+    if (barrierCount > 0) {
+      this.shield = Math.min(this.maxHp, this.shield + barrierCount * 10);
     }
-  }
 
-  private fireFollowUpPoisonDart(daggerCard: CardInstance): void {
-    if (this.enemies.length === 0) return;
-    const target = this.enemies[0];
-    const isEvo = daggerCard.cardId === 'evo_reaper_fang';
-    const starMult = daggerCard.stars === 3 ? 2.25 : daggerCard.stars === 2 ? 1.55 : 1.0;
+    const dmg = this.computeWeaponDamage(w);
+    const sizeMult = def.areaScale * (1 + giantCount * 0.4) * (w.stars === 3 ? 1.2 : 1.0);
+    const extraPierce = giantCount * 2 + (w.stars - 1);
+    const count = def.projectiles + multiCount * 2 + (w.stars >= 3 ? 1 : 0);
+    const aim = this.getAimAngle();
 
-    target.poison += isEvo ? 4 : 2;
-    let dmg = Math.round((isEvo ? 18 : 9) * starMult);
-    if (isEvo && target.poison > 0) {
-      dmg += target.poison * 3;
-    }
+    switch (w.weaponId) {
+      case 'iron_sword': {
+        sfx.playSlash();
+        for (let i = 0; i < count; i++) {
+          const spread = (i - (count - 1) / 2) * 0.28;
+          const a = aim + spread;
+          this.spawnProj({
+            style: 'slash_wave',
+            x: this.playerX,
+            y: this.playerY,
+            vx: Math.cos(a) * 460,
+            vy: Math.sin(a) * 460,
+            angle: a,
+            spin: 0,
+            radius: 26 * sizeMult,
+            damage: dmg,
+            pierce: def.pierce + extraPierce,
+            homing: 0,
+            returning: false,
+            life: 0.55,
+            color: def.color,
+            ignite: igniteCount,
+            venom: venomAmount,
+            chainCount,
+            vampRatio,
+            explodeRadius: 0,
+          });
+        }
+        break;
+      }
 
-    this.projectiles.push({
-      x: this.heroX + 14,
-      y: this.heroY - 6,
-      tx: target.x,
-      ty: target.y,
-      progress: 0,
-      speed: 8,
-      color: '#c084fc',
-      size: 5,
-      arcHeight: 12,
-    });
-    this.damageEnemy(target, dmg, '#c084fc', false);
-  }
+      case 'evo_laevateinn': {
+        sfx.playSlash();
+        const totalWaves = Math.max(6, count);
+        for (let i = 0; i < totalWaves; i++) {
+          const a = aim + (i * Math.PI * 2) / totalWaves;
+          this.spawnProj({
+            style: 'slash_wave',
+            x: this.playerX,
+            y: this.playerY,
+            vx: Math.cos(a) * 500,
+            vy: Math.sin(a) * 500,
+            angle: a,
+            spin: 0,
+            radius: 34 * sizeMult,
+            damage: dmg,
+            pierce: def.pierce + extraPierce,
+            homing: 0,
+            returning: false,
+            life: 0.65,
+            color: '#fb923c',
+            ignite: igniteCount + 1,
+            venom: venomAmount,
+            chainCount,
+            vampRatio,
+            explodeRadius: 0,
+          });
+        }
+        this.spawnFireZone(this.playerX, this.playerY, 95 * sizeMult, Math.round(dmg * 0.55));
+        break;
+      }
 
-  private onCritTriggered(): void {
-    for (const c of this.deck) {
-      if (c && c.cardId === 'twin_fang') {
-        c.cdRemaining = Math.max(0, c.cdRemaining - 0.5);
+      case 'hunter_bow':
+      case 'evo_astra': {
+        sfx.playShot();
+        for (let i = 0; i < count; i++) {
+          const spread = (i - (count - 1) / 2) * 0.22;
+          const a = aim + spread;
+          this.spawnProj({
+            style: 'arrow',
+            x: this.playerX,
+            y: this.playerY,
+            vx: Math.cos(a) * 620,
+            vy: Math.sin(a) * 620,
+            angle: a,
+            spin: 0,
+            radius: 9 * sizeMult,
+            damage: dmg,
+            pierce: def.pierce + extraPierce,
+            homing: w.weaponId === 'evo_astra' ? 7.5 : 4.5,
+            returning: false,
+            life: 1.35,
+            color: def.color,
+            ignite: igniteCount,
+            venom: venomAmount,
+            chainCount,
+            vampRatio,
+            explodeRadius: 0,
+          });
+        }
+        break;
+      }
+
+      case 'venom_dagger':
+      case 'evo_reaper_fang': {
+        sfx.playShot();
+        const isReaper = w.weaponId === 'evo_reaper_fang';
+        for (let i = 0; i < count; i++) {
+          const a = isReaper
+            ? this.orbitAngle * 2 + (i * Math.PI * 2) / count
+            : aim + (i - (count - 1) / 2) * 0.25;
+          this.spawnProj({
+            style: 'dagger',
+            x: this.playerX,
+            y: this.playerY,
+            vx: Math.cos(a) * 560,
+            vy: Math.sin(a) * 560,
+            angle: a,
+            spin: isReaper ? 14 : 0,
+            radius: (isReaper ? 16 : 10) * sizeMult,
+            damage: dmg,
+            pierce: def.pierce + extraPierce,
+            homing: 0,
+            returning: false,
+            life: 0.95,
+            color: def.color,
+            ignite: igniteCount,
+            venom: venomAmount,
+            chainCount,
+            vampRatio,
+            explodeRadius: 0,
+          });
+        }
+        break;
+      }
+
+      case 'iron_shield':
+      case 'evo_aegis': {
+        const gain = w.weaponId === 'evo_aegis' ? 35 : 16;
+        this.shield = Math.min(this.maxHp, this.shield + gain);
+        if (w.weaponId === 'evo_aegis') {
+          this.triggerExplosion(
+            this.playerX,
+            this.playerY,
+            210 * sizeMult,
+            dmg * 1.4,
+            '#2dd4bf'
+          );
+        }
+        break;
+      }
+
+      case 'fire_staff':
+      case 'evo_meteor_staff': {
+        sfx.playBlast();
+        const shots = w.weaponId === 'evo_meteor_staff' ? Math.max(4, count) : count;
+        for (let i = 0; i < shots; i++) {
+          let tx = this.playerX + Math.cos(aim + i * 1.2) * 180;
+          let ty = this.playerY + Math.sin(aim + i * 1.2) * 180;
+          if (this.enemies.length > 0) {
+            const pick = this.enemies[Math.floor(this.rng() * this.enemies.length)];
+            tx = pick.x + (this.rng() - 0.5) * 40;
+            ty = pick.y + (this.rng() - 0.5) * 40;
+          }
+          const blastR = (w.weaponId === 'evo_meteor_staff' ? 115 : 82) * sizeMult;
+          this.triggerExplosion(tx, ty, blastR, dmg, def.color);
+          this.spawnFireZone(tx, ty, blastR * 0.85, Math.round(dmg * 0.42));
+        }
+        break;
+      }
+
+      case 'blood_blade':
+      case 'evo_blood_scythe': {
+        sfx.playSlash();
+        for (let i = 0; i < count; i++) {
+          const a = aim + (i * Math.PI * 2) / Math.max(1, count);
+          this.spawnProj({
+            style: 'boomerang',
+            x: this.playerX,
+            y: this.playerY,
+            vx: Math.cos(a) * 470,
+            vy: Math.sin(a) * 470,
+            angle: a,
+            spin: 15,
+            radius: 28 * sizeMult,
+            damage: dmg,
+            pierce: 999,
+            homing: 0,
+            returning: true,
+            life: 1.35,
+            color: def.color,
+            sprite: def.sprite,
+            ignite: igniteCount,
+            venom: venomAmount,
+            chainCount,
+            vampRatio,
+            explodeRadius: 0,
+          });
+        }
+        break;
+      }
+
+      case 'thunder_lance': {
+        sfx.playThunder();
+        for (let i = 0; i < count; i++) {
+          const a = aim + (i - (count - 1) / 2) * 0.24;
+          this.fireLaserBeam(
+            a,
+            720,
+            24 * sizeMult,
+            dmg,
+            def.color,
+            igniteCount,
+            venomAmount,
+            chainCount
+          );
+        }
+        break;
+      }
+
+      case 'arcane_tome': {
+        sfx.playShot();
+        for (let i = 0; i < count; i++) {
+          const a = aim + (i - (count - 1) / 2) * 0.35;
+          this.spawnProj({
+            style: 'arcane_orb',
+            x: this.playerX,
+            y: this.playerY,
+            vx: Math.cos(a) * 500,
+            vy: Math.sin(a) * 500,
+            angle: a,
+            spin: 0,
+            radius: 11 * sizeMult,
+            damage: dmg,
+            pierce: def.pierce + extraPierce,
+            homing: 6.5,
+            returning: false,
+            life: 1.5,
+            color: def.color,
+            ignite: igniteCount,
+            venom: venomAmount,
+            chainCount,
+            vampRatio,
+            explodeRadius: 0,
+          });
+        }
+        break;
       }
     }
   }
 
-  private healHero(amount: number, overhealToShield = false): void {
-    if (amount <= 0) return;
-    const missing = this.maxHp - this.hp;
-    if (amount > missing && overhealToShield) {
-      const excess = amount - missing;
-      this.shield += excess;
-    }
-    this.hp = Math.min(this.maxHp, this.hp + amount);
-    this.addPopup(this.heroX - 10, this.heroY - 34, `+${amount}HP`, '#4ade80', 0.85);
+  private spawnFireZone(x: number, y: number, radius: number, dps: number): void {
+    const alchMult = this.relics.has('alchemist_vial') ? 1.45 : 1.0;
+    this.hazards.push({
+      x,
+      y,
+      radius: radius * (this.relics.has('alchemist_vial') ? 1.25 : 1.0),
+      dps: Math.round(dps * alchMult),
+      color: '#f97316',
+      life: 2.6,
+      maxLife: 2.6,
+      tickTimer: 0.2,
+    });
   }
 
-  private applyStatusTicks(): void {
-    const dotMult = this.relics.has('alchemist_vial') ? 1.5 : 1.0;
+  private fireLaserBeam(
+    angle: number,
+    length: number,
+    width: number,
+    damage: number,
+    color: string,
+    ignite: number,
+    venom: number,
+    chains: number
+  ): void {
+    const x1 = this.playerX;
+    const y1 = this.playerY;
+    const x2 = x1 + Math.cos(angle) * length;
+    const y2 = y1 + Math.sin(angle) * length;
+
+    this.lasers.push({
+      x1,
+      y1,
+      x2,
+      y2,
+      width,
+      color,
+      life: 0.22,
+      maxLife: 0.22,
+    });
+
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+
+    for (const e of [...this.enemies]) {
+      if (e.hp <= 0) continue;
+      const t = Math.max(0, Math.min(1, ((e.x - x1) * dx + (e.y - y1) * dy) / lenSq));
+      const px = x1 + t * dx;
+      const py = y1 + t * dy;
+      if (Math.hypot(e.x - px, e.y - py) <= e.radius + width * 0.6) {
+        this.applyHitWithMods(
+          e,
+          damage,
+          color,
+          Math.cos(angle) * 140,
+          Math.sin(angle) * 140,
+          ignite,
+          venom,
+          chains,
+          0
+        );
+      }
+    }
+  }
+
+  private spawnProj(opts: Omit<ArenaProjectile, 'id' | 'maxLife' | 'fromEnemy' | 'hitIds'> & { fromEnemy?: boolean }): void {
+    this.projectiles.push({
+      ...opts,
+      id: this.idSeq++,
+      maxLife: opts.life,
+      fromEnemy: opts.fromEnemy ?? false,
+      hitIds: new Set<number>(),
+    });
+  }
+
+  private applyHitWithMods(
+    enemy: ArenaEnemy,
+    damage: number,
+    color: string,
+    kbX: number,
+    kbY: number,
+    ignite: number,
+    venom: number,
+    chainCount: number,
+    vampRatio: number
+  ): void {
+    if (enemy.hp <= 0) return;
+
+    if (venom > 0) enemy.poison += venom;
+    if (ignite > 0) enemy.burn += ignite * 3;
+
+    this.damageEnemy(enemy, damage, color, kbX, kbY);
+
+    if (vampRatio > 0 && this.rng() < vampRatio) {
+      this.healPlayer(2);
+    }
+
+    if (ignite > 0) {
+      const blastR = 64 + ignite * 16;
+      this.blastRings.push({
+        x: enemy.x,
+        y: enemy.y,
+        radius: blastR,
+        color: '#fb923c',
+        life: 0.22,
+        maxLife: 0.22,
+      });
+      for (const other of [...this.enemies]) {
+        if (other.id !== enemy.id && other.hp > 0) {
+          if (Math.hypot(other.x - enemy.x, other.y - enemy.y) <= blastR + other.radius) {
+            other.burn += 2;
+            this.damageEnemy(other, Math.round(damage * 0.45), '#fb923c', 0, 0);
+          }
+        }
+      }
+    }
+
+    if (chainCount > 0 && this.enemies.length > 1) {
+      const nearby = this.enemies
+        .filter(
+          (o) =>
+            o.id !== enemy.id &&
+            o.hp > 0 &&
+            Math.hypot(o.x - enemy.x, o.y - enemy.y) < 230
+        )
+        .slice(0, chainCount);
+
+      for (const bounce of nearby) {
+        this.damageEnemy(bounce, Math.round(damage * 0.55), '#fef08a', 0, 0);
+        this.chainArcs.push({
+          points: [
+            { x: enemy.x, y: enemy.y },
+            {
+              x: (enemy.x + bounce.x) / 2 + (this.rng() - 0.5) * 24,
+              y: (enemy.y + bounce.y) / 2 + (this.rng() - 0.5) * 24,
+            },
+            { x: bounce.x, y: bounce.y },
+          ],
+          color: '#fef08a',
+          life: 0.2,
+          maxLife: 0.2,
+        });
+      }
+    }
+  }
+
+  private triggerExplosion(
+    x: number,
+    y: number,
+    radius: number,
+    damage: number,
+    color: string
+  ): void {
+    this.blastRings.push({
+      x,
+      y,
+      radius,
+      color,
+      life: 0.28,
+      maxLife: 0.28,
+    });
+    this.shakeTimer = Math.max(this.shakeTimer, 0.14);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 5);
+
+    for (const e of [...this.enemies]) {
+      if (e.hp <= 0) continue;
+      const d = Math.hypot(e.x - x, e.y - y);
+      if (d <= radius + e.radius) {
+        const ang = Math.atan2(e.y - y, e.x - x);
+        this.damageEnemy(
+          e,
+          Math.round(damage),
+          color,
+          Math.cos(ang) * 180,
+          Math.sin(ang) * 180
+        );
+      }
+    }
+  }
+
+  private tickEnemyStatuses(): void {
+    const alchMult = this.relics.has('alchemist_vial') ? 1.45 : 1.0;
     for (const e of [...this.enemies]) {
       if (e.hp <= 0) continue;
       if (e.poison > 0) {
-        const pDmg = Math.max(1, Math.round(e.poison * 3.2 * dotMult));
+        const dmg = Math.max(2, Math.round(e.poison * 2.8 * alchMult));
         e.poison = Math.max(0, e.poison - 1);
-        this.damageEnemy(e, pDmg, '#c084fc', false, true);
+        this.damageEnemy(e, dmg, '#c084fc', 0, 0);
       }
       if (e.hp > 0 && e.burn > 0) {
-        const bDmg = Math.max(1, Math.round(e.burn * 4.5 * dotMult));
+        const dmg = Math.max(2, Math.round(e.burn * 3.2 * alchMult));
         e.burn = Math.max(0, e.burn - 1);
-        this.damageEnemy(e, bDmg, '#fb923c', false);
+        this.damageEnemy(e, dmg, '#fb923c', 0, 0);
       }
-      if (e.shock > 0) {
-        e.shock = Math.max(0, e.shock - 1);
+    }
+  }
+
+  private findNearestEnemy(fromX = this.playerX, fromY = this.playerY): ArenaEnemy | null {
+    let best: ArenaEnemy | null = null;
+    let bestDist = Infinity;
+    for (const e of this.enemies) {
+      const d = Math.hypot(e.x - fromX, e.y - fromY);
+      if (d < bestDist) {
+        bestDist = d;
+        best = e;
+      }
+    }
+    return best;
+  }
+
+  private getAimAngle(): number {
+    const nearest = this.findNearestEnemy();
+    if (nearest) {
+      return Math.atan2(nearest.y - this.playerY, nearest.x - this.playerX);
+    }
+    return this.facingAngle;
+  }
+
+  // ==========================================
+  // SWARM SPAWNER & ENEMY AI
+  // ==========================================
+
+  private updateSpawner(dt: number): void {
+    // Spawn Elite every 30s and Dragon Boss every 60s!
+    if (this.elapsedSec >= this.nextSpecialSpawnSec) {
+      const isBossTime = Math.round(this.nextSpecialSpawnSec) % 60 === 0;
+      this.nextSpecialSpawnSec += 30;
+      if (isBossTime) {
+        this.spawnEnemy('boss_dragon');
+        this.showBanner('👑 巨大ボス『紅蓮の深淵竜王』襲来!!', '#fb7185');
+        this.shakeTimer = 0.35;
+        this.shakeIntensity = 9;
+      } else {
+        this.spawnEnemy('elite_ogre');
+        this.showBanner('⚠️ エリート『雷槌の巨神兵』出現！（撃破で宝箱）', '#facc15');
+      }
+    }
+
+    this.spawnTimer -= dt;
+    const wave = this.getWaveNumber();
+    const maxMobCap = Math.min(145, 35 + wave * 12);
+
+    if (this.spawnTimer <= 0 && this.enemies.length < maxMobCap) {
+      this.spawnTimer = Math.max(0.22, 0.92 - wave * 0.06);
+      const batch = Math.min(7, 2 + Math.floor(wave * 0.7));
+
+      for (let i = 0; i < batch; i++) {
+        const r = this.rng();
+        let arch: EnemyArchetype = 'slime';
+        if (wave >= 3 && r < 0.18) arch = 'knight';
+        else if (wave >= 2 && r < 0.38) arch = 'pyromancer';
+        else if (wave >= 1 && r < 0.62) arch = 'goblin';
+        this.spawnEnemy(arch);
+      }
+    }
+  }
+
+  public spawnEnemy(archetype: EnemyArchetype): ArenaEnemy {
+    const angle = this.rng() * Math.PI * 2;
+    const dist = 430 + this.rng() * 130;
+    const x = Math.max(40, Math.min(ARENA_W - 40, this.playerX + Math.cos(angle) * dist));
+    const y = Math.max(40, Math.min(ARENA_H - 40, this.playerY + Math.sin(angle) * dist));
+
+    const wave = this.getWaveNumber();
+    const hpScale = Math.pow(1.22, wave - 1);
+    const dmgScale = 1 + (wave - 1) * 0.16;
+
+    let radius = 16;
+    let hp = 26 * hpScale;
+    let speed = 84 + Math.min(55, wave * 4);
+    let damage = Math.round(9 * dmgScale);
+    let xpValue = 5;
+    let isElite = false;
+    let isBoss = false;
+    let name = 'スライム';
+
+    switch (archetype) {
+      case 'slime':
+        break;
+      case 'goblin':
+        name = '荒牙ボア';
+        radius = 18;
+        hp = 40 * hpScale;
+        speed = 96 + Math.min(55, wave * 4);
+        damage = Math.round(12 * dmgScale);
+        xpValue = 7;
+        break;
+      case 'knight':
+        name = '竜人重装兵';
+        radius = 21;
+        hp = 82 * hpScale;
+        speed = 68 + Math.min(40, wave * 3);
+        damage = Math.round(15 * dmgScale);
+        xpValue = 12;
+        break;
+      case 'pyromancer':
+        name = '呪炎レイス';
+        radius = 16;
+        hp = 34 * hpScale;
+        speed = 76 + wave * 2;
+        damage = Math.round(11 * dmgScale);
+        xpValue = 8;
+        break;
+      case 'elite_ogre':
+        name = '雷槌の巨神兵';
+        radius = 30;
+        hp = 420 * hpScale;
+        speed = 86;
+        damage = Math.round(20 * dmgScale);
+        xpValue = 35;
+        isElite = true;
+        break;
+      case 'boss_dragon':
+        name = '紅蓮の深淵竜王';
+        radius = 38;
+        hp = 1350 * hpScale;
+        speed = 94;
+        damage = Math.round(26 * dmgScale);
+        xpValue = 90;
+        isBoss = true;
+        break;
+    }
+
+    const enemy: ArenaEnemy = {
+      id: this.idSeq++,
+      archetype,
+      name,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius,
+      hp: Math.round(hp),
+      maxHp: Math.round(hp),
+      speed,
+      damage,
+      xpValue,
+      poison: 0,
+      burn: 0,
+      hitFlash: 0,
+      attackAnim: 0,
+      facingLeft: x > this.playerX,
+      aiTimer: 1.8 + this.rng() * 1.5,
+      aiState: 'chase',
+      dashDirX: 0,
+      dashDirY: 0,
+      isElite,
+      isBoss,
+    };
+    this.enemies.push(enemy);
+    return enemy;
+  }
+
+  private updateEnemies(dt: number): void {
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const e = this.enemies[i];
+      if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt * 4);
+      if (e.attackAnim > 0) e.attackAnim = Math.max(0, e.attackAnim - dt * 2.5);
+
+      const dx = this.playerX - e.x;
+      const dy = this.playerY - e.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const nx = dx / dist;
+      const ny = dy / dist;
+
+      if (Math.abs(dx) > 4) {
+        e.facingLeft = dx < 0;
+      }
+
+      if (e.archetype === 'goblin' || e.isBoss) {
+        e.aiTimer -= dt;
+        if (e.aiState === 'chase') {
+          e.x += nx * e.speed * dt;
+          e.y += ny * e.speed * dt;
+          if (e.aiTimer <= 0 && dist < 310) {
+            e.aiState = 'windup';
+            e.aiTimer = 0.5;
+            e.dashDirX = nx;
+            e.dashDirY = ny;
+          }
+        } else if (e.aiState === 'windup') {
+          if (e.aiTimer <= 0) {
+            e.aiState = 'dash';
+            e.aiTimer = 0.38;
+            e.attackAnim = 1.0;
+          }
+        } else {
+          e.x += e.dashDirX * e.speed * 3.1 * dt;
+          e.y += e.dashDirY * e.speed * 3.1 * dt;
+          if (e.aiTimer <= 0) {
+            e.aiState = 'chase';
+            e.aiTimer = 2.5;
+          }
+        }
+      } else if (e.archetype === 'pyromancer') {
+        if (dist > 250) {
+          e.x += nx * e.speed * dt;
+          e.y += ny * e.speed * dt;
+        }
+        e.aiTimer -= dt;
+        if (e.aiTimer <= 0 && dist < 380) {
+          e.aiTimer = 2.6;
+          e.attackAnim = 1.0;
+          this.spawnProj({
+            style: 'enemy_orb',
+            x: e.x,
+            y: e.y,
+            vx: nx * 215,
+            vy: ny * 215,
+            angle: 0,
+            spin: 0,
+            radius: 7,
+            damage: e.damage,
+            pierce: 0,
+            homing: 0,
+            returning: false,
+            life: 2.8,
+            color: '#fb7185',
+            fromEnemy: true,
+            ignite: 0,
+            venom: 0,
+            chainCount: 0,
+            vampRatio: 0,
+            explodeRadius: 0,
+          });
+        }
+      } else {
+        e.x += nx * e.speed * dt;
+        e.y += ny * e.speed * dt;
+      }
+
+      // Knockback decay
+      e.x += e.vx * dt;
+      e.y += e.vy * dt;
+      e.vx *= Math.pow(0.04, dt);
+      e.vy *= Math.pow(0.04, dt);
+
+      e.x = Math.max(e.radius, Math.min(ARENA_W - e.radius, e.x));
+      e.y = Math.max(e.radius, Math.min(ARENA_H - e.radius, e.y));
+
+      if (dist < this.playerRadius + e.radius - 3 && this.invulnTimer <= 0) {
+        e.attackAnim = 1.0;
+        this.damagePlayer(e.damage);
+        if (this.phase !== 'combat') return;
+      }
+    }
+
+    // Soft enemy separation
+    for (let i = 0; i < this.enemies.length; i++) {
+      const a = this.enemies[i];
+      for (let j = i + 1; j < this.enemies.length; j++) {
+        const b = this.enemies[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minD = a.radius + b.radius;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > 0.01 && dSq < minD * minD) {
+          const d = Math.sqrt(dSq);
+          const push = (minD - d) * 0.3;
+          const ox = (dx / d) * push;
+          const oy = (dy / d) * push;
+          a.x -= ox;
+          a.y -= oy;
+          b.x += ox;
+          b.y += oy;
+        }
       }
     }
   }
 
   private damageEnemy(
-    enemy: EnemyUnit,
-    rawAmount: number,
+    enemy: ArenaEnemy,
+    amount: number,
     color: string,
-    isCrit: boolean,
-    bypassShield = false
-  ): number {
-    if (enemy.hp <= 0) return 0;
+    kbX: number,
+    kbY: number
+  ): void {
+    if (enemy.hp <= 0) return;
 
-    // Shock vulnerability (+8% per shock stack, up to +80%)
-    const shockMult = 1 + Math.min(0.8, enemy.shock * 0.08);
-    let dmg = Math.max(1, Math.round(rawAmount * shockMult));
+    enemy.hp -= amount;
+    enemy.hitFlash = 1.0;
+    const kbResist = enemy.isBoss ? 0.1 : enemy.isElite ? 0.25 : 1.0;
+    enemy.vx += kbX * kbResist;
+    enemy.vy += kbY * kbResist;
 
-    if (!bypassShield && enemy.shield > 0) {
-      const absorbed = Math.min(enemy.shield, dmg);
-      enemy.shield -= absorbed;
-      dmg -= absorbed;
-    }
-
-    enemy.hp -= dmg;
-    enemy.hitFlash = 0.14;
-
-    this.addPopup(
-      enemy.x + (this.rng() - 0.5) * 18,
-      enemy.y - enemy.radius - 10,
-      isCrit ? `💥${dmg}!` : `${dmg}`,
-      isCrit ? '#fef08a' : color,
-      isCrit ? 1.15 : 0.9
-    );
+    this.popups.push({
+      x: enemy.x + (this.rng() - 0.5) * 16,
+      y: enemy.y - enemy.radius - 12,
+      vy: -38,
+      text: `${amount}`,
+      color: amount >= 80 ? '#fef08a' : color,
+      scale: amount >= 80 ? 1.18 : 0.9,
+      life: 0.65,
+      maxLife: 0.65,
+    });
 
     if (enemy.hp <= 0) {
-      this.handleEnemyDefeated(enemy);
+      this.handleEnemyKilled(enemy);
     }
-
-    return dmg;
   }
 
-  private handleEnemyDefeated(enemy: EnemyUnit): void {
+  private handleEnemyKilled(enemy: ArenaEnemy): void {
     const idx = this.enemies.indexOf(enemy);
     if (idx !== -1) this.enemies.splice(idx, 1);
 
     this.kills += 1;
 
-    if (this.relics.has('blood_chalice')) {
-      this.chaliceStacks = Math.min(50, this.chaliceStacks + 1);
-      this.healHero(Math.max(2, Math.round(this.maxHp * 0.05)));
+    // Blood Chalice relic growth
+    if (this.relics.has('blood_chalice') && this.kills % 20 === 0) {
+      this.healPlayer(5);
+      this.chaliceBonus = Math.min(0.6, this.chaliceBonus + 0.02);
     }
 
-    // Loot drop check
-    const luckBonus = (this.meta.upgrades.loot_luck ?? 0) * 0.1;
-    const greedBonus = this.relics.has('greed_crown') ? 0.35 : 0;
-    const baseDropChance = enemy.isBoss || enemy.isElite ? 1.0 : 0.45 + luckBonus + greedBonus;
-
-    if (this.rng() < baseDropChance) {
-      this.grantRandomLoot(enemy.isElite || enemy.isBoss, enemy.x, enemy.y);
-    }
-
-    if (enemy.isBoss) {
-      this.bossesDefeated += 1;
-      this.offerBossRelics();
-    }
-
-    // Small breather heal when clearing an encounter pack
-    if (this.enemies.length === 0 && this.phase === 'expedition') {
-      const vitLv = this.meta.upgrades.vitality ?? 0;
-      const clearHeal = 4 + vitLv * 2;
-      this.hp = Math.min(this.maxHp, this.hp + clearHeal);
-      this.shield = Math.floor(this.shield * 0.5); // retain 50% shield between packs
-    }
-
-    this.onStateChange?.();
-  }
-
-  public grantRandomLoot(guaranteedRare = false, fromX = 240, fromY = 155): void {
-    const isCore = this.rng() < 0.44;
-    let icon = '🎁';
-    let color = '#facc15';
-
-    if (isCore) {
-      const coreId = ALL_CORE_IDS[Math.floor(this.rng() * ALL_CORE_IDS.length)];
-      this.recordCoreDiscovery(coreId);
-      icon = MOD_CORES[coreId].icon;
-      color = MOD_CORES[coreId].color;
-
-      if (this.lootBag.length < MAX_LOOT_BAG) {
-        this.lootBag.push({
-          uid: this.nextUid('loot'),
-          kind: 'core',
-          coreId,
-        });
-      } else {
-        this.autoSalvageOverflow();
-      }
-    } else {
-      const hasAdv = (this.meta.upgrades.advanced_pool ?? 0) > 0;
-      const pool = DROP_BASE_CARDS.filter((id) => {
-        const def = CARDS[id];
-        if (def.requiresAdvancedPool && !hasAdv) return false;
-        if (guaranteedRare && def.rarity === 'common' && this.rng() < 0.65) return false;
-        return true;
+    // Venom death-nova chain explosion!!
+    if (enemy.poison > 0) {
+      const novaR = 88;
+      this.blastRings.push({
+        x: enemy.x,
+        y: enemy.y,
+        radius: novaR,
+        color: '#c084fc',
+        life: 0.25,
+        maxLife: 0.25,
       });
-      const pickedId = pool[Math.floor(this.rng() * pool.length)] ?? 'iron_sword';
-      const cardInst = this.createCardInstance(pickedId, 1);
-      icon = CARDS[pickedId].icon;
-      color = CARDS[pickedId].color;
-
-      if (this.lootBag.length < MAX_LOOT_BAG) {
-        this.lootBag.push({
-          uid: this.nextUid('loot'),
-          kind: 'card',
-          card: cardInst,
-        });
-      } else {
-        this.autoSalvageOverflow();
+      const novaDmg = Math.max(8, enemy.poison * 5);
+      for (const other of [...this.enemies]) {
+        if (other.hp > 0 && Math.hypot(other.x - enemy.x, other.y - enemy.y) <= novaR) {
+          other.poison += 3;
+          this.damageEnemy(other, novaDmg, '#c084fc', 0, 0);
+        }
       }
     }
 
-    this.chestAnims.push({
-      x: fromX,
-      y: fromY,
-      vy: -65,
-      icon,
-      color,
-      life: 0.75,
+    // Drop XP gem
+    this.pickups.push({
+      id: this.idSeq++,
+      kind: 'xp',
+      x: enemy.x,
+      y: enemy.y,
+      value: enemy.xpValue,
+      magnetized: false,
     });
-    sfx.playLootDrop();
-    saveMetaSave(this.meta);
-  }
 
-  private autoSalvageOverflow(): void {
-    this.forgeAtkBonus += 0.02;
-    this.hp = Math.min(this.maxHp, this.hp + 4);
-    this.addPopup(this.heroX, this.heroY - 40, 'バッグ満杯→自動鍛冶+2%ATK', '#fde047', 0.82);
-  }
-
-  private offerBossRelics(): void {
-    const unowned = ALL_RELIC_IDS.filter((r) => !this.relics.has(r));
-    if (unowned.length === 0) return;
-
-    const shuffled = [...unowned];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(this.rng() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
-
-    this.relicChoices = shuffled.slice(0, 3);
-    this.phase = 'boss_relic';
-    this.onStateChange?.();
-  }
-
-  private spawnEncounter(): void {
-    const depthStep = Math.round(this.nextEncounterDist);
-    this.nextEncounterDist += 20;
-
-    const isBoss = depthStep > 0 && depthStep % 100 === 0;
-    const isElite = !isBoss && depthStep > 0 && depthStep % 60 === 0;
-
-    // Scale smoothly with distance so better builds push noticeably further!
-    const distScale = Math.pow(1.0155, depthStep);
-
-    if (isBoss) {
-      const bossTier = Math.floor(depthStep / 100);
-      this.enemies.push({
-        id: this.uidSeq++,
-        archetype: 'boss_dragon',
-        name: `紅蓮の深淵竜王 Lv.${bossTier}`,
-        x: 318,
-        y: 178,
-        radius: 34,
-        hp: Math.round(280 * distScale * (1 + bossTier * 0.25)),
-        maxHp: Math.round(280 * distScale * (1 + bossTier * 0.25)),
-        shield: Math.round(40 * distScale),
-        attack: Math.round(14 * Math.pow(1.011, depthStep)),
-        attackCd: 2.1,
-        attackInterval: 2.1,
-        speed: 25,
-        poison: 0,
-        burn: 0,
-        shock: 0,
-        hitFlash: 0,
-        attackAnim: 0,
-        isElite: false,
-        isBoss: true,
-        color: '#f43f5e',
+    // Elite & Boss drop real Treasure Chests!
+    if (enemy.isBoss || enemy.isElite) {
+      if (enemy.isBoss) this.bossesKilled += 1;
+      this.pickups.push({
+        id: this.idSeq++,
+        kind: 'chest',
+        x: enemy.x,
+        y: enemy.y,
+        value: 1,
+        magnetized: false,
       });
-      this.showBanner(`⚠️ BOSS 出現：紅蓮の深淵竜王 (${depthStep}m)`, '#fb7185');
-    } else if (isElite) {
-      this.enemies.push({
-        id: this.uidSeq++,
-        archetype: 'elite_ogre',
-        name: '雷槌の巨神兵',
-        x: 298,
-        y: 178,
-        radius: 28,
-        hp: Math.round(145 * distScale),
-        maxHp: Math.round(145 * distScale),
-        shield: Math.round(20 * distScale),
-        attack: Math.round(11 * Math.pow(1.011, depthStep)),
-        attackCd: 1.9,
-        attackInterval: 1.9,
-        speed: 30,
-        poison: 0,
-        burn: 0,
-        shock: 0,
-        hitFlash: 0,
-        attackAnim: 0,
-        isElite: true,
-        isBoss: false,
-        color: '#f59e0b',
+    } else if (this.rng() < 0.025) {
+      this.pickups.push({
+        id: this.idSeq++,
+        kind: 'heart',
+        x: enemy.x,
+        y: enemy.y,
+        value: 18,
+        magnetized: false,
       });
-    } else {
-      const count = depthStep < 40 ? 2 : this.rng() < 0.55 ? 2 : 3;
-      const archetypes: EnemyArchetype[] = ['slime', 'goblin', 'knight', 'pyromancer'];
-      for (let i = 0; i < count; i++) {
-        const arch =
-          archetypes[Math.min(archetypes.length - 1, Math.floor(this.rng() * (depthStep < 40 ? 2 : 4)))];
-        const baseHp = arch === 'knight' ? 58 : arch === 'pyromancer' ? 42 : 46;
-        const baseAtk = arch === 'pyromancer' ? 9 : arch === 'goblin' ? 7 : 6;
-        this.enemies.push({
-          id: this.uidSeq++,
-          archetype: arch,
-          name:
-            arch === 'slime'
-              ? 'スライム'
-              : arch === 'goblin'
-                ? '荒牙ボア'
-                : arch === 'knight'
-                  ? '竜人重装兵'
-                  : '呪炎レイス',
-          x: 268 + i * 54,
-          y: 178 + (i % 2 === 0 ? 0 : -4),
-          radius: arch === 'knight' ? 20 : 17,
-          hp: Math.round(baseHp * distScale),
-          maxHp: Math.round(baseHp * distScale),
-          shield: arch === 'knight' ? Math.round(14 * distScale) : 0,
-          attack: Math.round(baseAtk * Math.pow(1.011, depthStep)),
-          attackCd: 1.5 + i * 0.35,
-          attackInterval: arch === 'goblin' ? 1.45 : 1.85,
-          speed: 42,
-          poison: 0,
-          burn: 0,
-          shock: 0,
-          hitFlash: 0,
-          attackAnim: 0,
-          isElite: false,
-          isBoss: false,
-          color:
-            arch === 'slime'
-              ? '#38bdf8'
-              : arch === 'goblin'
-                ? '#4ade80'
-                : arch === 'knight'
-                  ? '#94a3b8'
-                  : '#fb923c',
-        });
-      }
-    }
-
-    // Opening Horn relic: start encounter with 75% cooldowns charged!
-    if (this.relics.has('opening_horn')) {
-      for (const c of this.deck) {
-        if (c) c.cdRemaining = Math.min(c.cdRemaining, c.cdTotal * 0.25);
-      }
     }
   }
 
-  private updateEnemies(dt: number): void {
-    for (let i = 0; i < this.enemies.length; i++) {
-      const e = this.enemies[i];
-      if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt * 3.5);
-      if (e.attackAnim > 0) e.attackAnim = Math.max(0, e.attackAnim - dt * 2.2);
-
-      const desiredX = 200 + i * 48;
-      if (e.x > desiredX) {
-        e.x = Math.max(desiredX, e.x - e.speed * dt);
-      }
-
-      e.attackCd -= dt;
-      if (e.attackCd <= 0) {
-        e.attackCd = e.attackInterval;
-        e.attackAnim = 1.0;
-        this.enemyAttackHero(e);
-        if (this.phase !== 'expedition') return;
-      }
-    }
-  }
-
-  private enemyAttackHero(enemy: EnemyUnit): void {
-    let incoming = enemy.attack;
-    this.heroHitFlash = 1.0;
+  private damagePlayer(rawAmount: number): void {
+    let dmg = rawAmount;
+    this.invulnTimer = 0.58;
+    sfx.playPlayerHit();
 
     if (this.shield > 0) {
-      const blocked = Math.min(this.shield, incoming);
-      this.shield -= blocked;
-      incoming -= blocked;
+      const absorbed = Math.min(this.shield, dmg);
+      this.shield -= absorbed;
+      dmg -= absorbed;
     }
 
-    if (incoming > 0) {
-      this.hp = Math.max(0, this.hp - incoming);
-      this.addPopup(this.heroX, this.heroY - 26, `-${incoming}`, '#ef4444', 1.05);
+    if (dmg > 0) {
+      this.hp = Math.max(0, this.hp - dmg);
+      this.shakeTimer = 0.2;
+      this.shakeIntensity = 8;
+      this.popups.push({
+        x: this.playerX,
+        y: this.playerY - 28,
+        vy: -35,
+        text: `-${dmg}`,
+        color: '#ef4444',
+        scale: 1.15,
+        life: 0.75,
+        maxLife: 0.75,
+      });
     } else {
-      this.addPopup(this.heroX, this.heroY - 26, 'BLOCK!', '#34d399', 0.9);
+      this.popups.push({
+        x: this.playerX,
+        y: this.playerY - 28,
+        vy: -35,
+        text: 'SHIELD!',
+        color: '#34d399',
+        scale: 1.0,
+        life: 0.65,
+        maxLife: 0.65,
+      });
     }
 
-    // Thorn Mail reflection
     if (this.relics.has('thorn_mail')) {
-      const reflectDmg = Math.max(
-        2,
-        Math.round(enemy.attack * 1.8 + this.shield * 0.4)
-      );
-      for (const target of [...this.enemies]) {
-        this.damageEnemy(target, reflectDmg, '#34d399', false);
-      }
+      this.triggerExplosion(this.playerX, this.playerY, 155, 35 + this.level * 5, '#34d399');
     }
 
     if (this.hp <= 0) {
@@ -1202,48 +1709,125 @@ export class AutoBattlerEngine {
     }
   }
 
-  private finishRun(): void {
-    this.phase = 'gameover';
-    const reached = Math.floor(this.distance);
-    const baseShards = Math.max(4, Math.floor(reached / 7) + this.bossesDefeated * 10);
-    this.earnedShardsThisRun = baseShards + this.recordBonusShards;
-
-    this.meta.soulShards += this.earnedShardsThisRun;
-    this.meta.lastDistance = reached;
-    if (reached > this.meta.bestDistance) {
-      this.meta.bestDistance = reached;
-    }
-    this.meta.totalRuns += 1;
-    saveMetaSave(this.meta);
-
-    sfx.playDefeat();
-    this.onStateChange?.();
+  private healPlayer(amount: number): void {
+    if (amount <= 0 || this.hp >= this.maxHp) return;
+    this.hp = Math.min(this.maxHp, this.hp + amount);
   }
 
-  public returnToSanctuary(): void {
-    this.phase = 'sanctuary';
-    this.onStateChange?.();
-  }
-
-  public retreatExpedition(): void {
-    if (this.phase === 'expedition') {
-      this.finishRun();
-    }
-  }
-
-  private updateVisualEffects(dt: number): void {
+  private updateProjectiles(dt: number): void {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
-      p.progress += p.speed * dt;
-      if (p.progress >= 1) this.projectiles.splice(i, 1);
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
+      if (p.spin !== 0) {
+        p.angle += p.spin * dt;
+      }
+
+      if (p.returning && p.life < p.maxLife * 0.55) {
+        const dx = this.playerX - p.x;
+        const dy = this.playerY - p.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const spd = 540;
+        p.vx = (dx / d) * spd;
+        p.vy = (dy / d) * spd;
+        if (d < 26) {
+          this.projectiles.splice(i, 1);
+          continue;
+        }
+      } else if (!p.fromEnemy && p.homing > 0 && this.enemies.length > 0) {
+        const target = this.findNearestEnemy(p.x, p.y);
+        if (target) {
+          const desired = Math.atan2(target.y - p.y, target.x - p.x);
+          const spd = Math.hypot(p.vx, p.vy) || 520;
+          let diff = desired - Math.atan2(p.vy, p.vx);
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          const nextA =
+            Math.atan2(p.vy, p.vx) +
+            Math.max(-p.homing * dt, Math.min(p.homing * dt, diff));
+          p.vx = Math.cos(nextA) * spd;
+          p.vy = Math.sin(nextA) * spd;
+          p.angle = nextA;
+        }
+      }
+
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      if (p.fromEnemy) {
+        if (Math.hypot(p.x - this.playerX, p.y - this.playerY) <= p.radius + this.playerRadius - 2) {
+          if (this.invulnTimer <= 0) {
+            this.damagePlayer(p.damage);
+          }
+          this.projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
+      let removeProj = false;
+      for (const e of [...this.enemies]) {
+        if (e.hp <= 0 || p.hitIds.has(e.id)) continue;
+        if (Math.hypot(p.x - e.x, p.y - e.y) <= p.radius + e.radius) {
+          p.hitIds.add(e.id);
+          const spd = Math.hypot(p.vx, p.vy) || 1;
+          this.applyHitWithMods(
+            e,
+            p.damage,
+            p.color,
+            (p.vx / spd) * 115,
+            (p.vy / spd) * 115,
+            p.ignite,
+            p.venom,
+            p.chainCount,
+            p.vampRatio
+          );
+          if (p.pierce > 0) {
+            p.pierce -= 1;
+          } else {
+            removeProj = true;
+            break;
+          }
+        }
+      }
+
+      if (removeProj) {
+        this.projectiles.splice(i, 1);
+      }
     }
-    for (let i = this.slashes.length - 1; i >= 0; i--) {
-      this.slashes[i].life -= dt;
-      if (this.slashes[i].life <= 0) this.slashes.splice(i, 1);
+  }
+
+  private updateHazardsAndVisuals(dt: number): void {
+    for (let i = this.hazards.length - 1; i >= 0; i--) {
+      const hz = this.hazards[i];
+      hz.life -= dt;
+      hz.tickTimer -= dt;
+      if (hz.tickTimer <= 0) {
+        hz.tickTimer = 0.45;
+        for (const e of [...this.enemies]) {
+          if (e.hp > 0 && Math.hypot(e.x - hz.x, e.y - hz.y) <= hz.radius + e.radius) {
+            e.burn += 2;
+            this.damageEnemy(e, hz.dps, hz.color, 0, 0);
+          }
+        }
+      }
+      if (hz.life <= 0) this.hazards.splice(i, 1);
     }
-    for (let i = this.lightnings.length - 1; i >= 0; i--) {
-      this.lightnings[i].life -= dt;
-      if (this.lightnings[i].life <= 0) this.lightnings.splice(i, 1);
+
+    for (let i = this.lasers.length - 1; i >= 0; i--) {
+      this.lasers[i].life -= dt;
+      if (this.lasers[i].life <= 0) this.lasers.splice(i, 1);
+    }
+    for (let i = this.chainArcs.length - 1; i >= 0; i--) {
+      this.chainArcs[i].life -= dt;
+      if (this.chainArcs[i].life <= 0) this.chainArcs.splice(i, 1);
+    }
+    for (let i = this.blastRings.length - 1; i >= 0; i--) {
+      this.blastRings[i].life -= dt;
+      if (this.blastRings[i].life <= 0) this.blastRings.splice(i, 1);
     }
     for (let i = this.popups.length - 1; i >= 0; i--) {
       const pop = this.popups[i];
@@ -1251,35 +1835,79 @@ export class AutoBattlerEngine {
       pop.y += pop.vy * dt;
       if (pop.life <= 0) this.popups.splice(i, 1);
     }
-    for (let i = this.chestAnims.length - 1; i >= 0; i--) {
-      const ch = this.chestAnims[i];
-      ch.life -= dt;
-      ch.y += ch.vy * dt;
-      ch.vy += 150 * dt;
-      if (ch.life <= 0) this.chestAnims.splice(i, 1);
+  }
+
+  private updatePickups(dt: number): void {
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      const pk = this.pickups[i];
+      const dx = this.playerX - pk.x;
+      const dy = this.playerY - pk.y;
+      const dist = Math.hypot(dx, dy) || 1;
+
+      if (pk.kind !== 'chest' && (pk.magnetized || dist < this.magnetRadius)) {
+        pk.magnetized = true;
+        pk.x += (dx / dist) * 480 * dt;
+        pk.y += (dy / dist) * 480 * dt;
+      }
+
+      const pickupRange = pk.kind === 'chest' ? this.playerRadius + 24 : this.playerRadius + 14;
+      if (dist <= pickupRange) {
+        this.pickups.splice(i, 1);
+        if (pk.kind === 'xp') {
+          sfx.playGem();
+          const mult = this.relics.has('greed_crown') ? 1.3 : 1.0;
+          this.gainXp(Math.round(pk.value * mult));
+        } else if (pk.kind === 'heart') {
+          this.healPlayer(pk.value);
+          sfx.playLevelUp();
+        } else if (pk.kind === 'chest') {
+          this.openDraft(true);
+          return;
+        }
+      }
     }
   }
 
-  private addPopup(
-    x: number,
-    y: number,
-    text: string,
-    color: string,
-    scale: number
-  ): void {
-    this.popups.push({
-      x,
-      y,
-      vy: -32,
-      text,
-      color,
-      scale,
-      life: 0.72,
-      maxLife: 0.72,
-    });
+  private gainXp(amount: number): void {
+    this.xp += amount;
+    while (this.xp >= this.xpToNext) {
+      this.xp -= this.xpToNext;
+      this.level += 1;
+      this.xpToNext = Math.round(this.xpToNext * 1.28 + 10);
+      if (this.phase === 'combat') {
+        this.openDraft(false);
+      } else {
+        this.pendingDrafts += 1;
+      }
+    }
+  }
+
+  private finishRun(): void {
+    this.phase = 'gameover';
+    this.clearTransientInputs();
+
+    const survived = Math.floor(this.elapsedSec);
+    const baseShards = Math.max(
+      5,
+      Math.floor(survived / 6) + Math.floor(this.kills / 12) + this.bossesKilled * 12
+    );
+    this.earnedShards = baseShards + this.recordBonusShards;
+
+    this.meta.soulShards += this.earnedShards;
+    this.meta.lastTimeSec = survived;
+    if (survived > this.meta.bestTimeSec) {
+      this.meta.bestTimeSec = survived;
+    }
+    if (this.kills > this.meta.bestKills) {
+      this.meta.bestKills = this.kills;
+    }
+    this.meta.totalRuns += 1;
+    saveMetaSave(this.meta);
+
+    this.onStateChange?.();
   }
 
   private showBanner(text: string, color: string): void {
-    this.bannerMessage = { text, color, timer: 2.6 };
+    this.banner = { text, color, timer: 2.8 };
   }
 }
