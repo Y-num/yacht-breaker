@@ -1,14 +1,12 @@
 import './style.css';
 import { SurvivorEngine } from './game/engine';
 import { ArenaRenderer } from './game/renderer';
-import { SurvivorUI } from './ui/app';
+import { GameAppUI } from './ui/app';
 
-const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
-const uiRoot = document.getElementById('ui-root') as HTMLElement;
-
+const canvas = document.getElementById('battle-canvas') as HTMLCanvasElement;
 const engine = new SurvivorEngine();
 const renderer = new ArenaRenderer(canvas);
-const ui = new SurvivorUI(uiRoot, engine, canvas);
+const ui = new GameAppUI(engine, renderer, canvas);
 
 renderer.resize();
 window.addEventListener('resize', () => renderer.resize());
@@ -19,9 +17,13 @@ function loop(now: number): void {
   const dt = (now - lastTime) / 1000;
   lastTime = now;
 
-  engine.update(dt);
-  renderer.render(engine, engine.phase === 'combat' ? dt : 0);
-  ui.tickFrame();
+  if (engine.phase === 'combat') {
+    engine.update(dt);
+    renderer.render(engine, dt);
+    ui.tickFrame();
+  } else if (engine.phase === 'paused' || engine.phase === 'gameover') {
+    renderer.render(engine, 0);
+  }
 
   requestAnimationFrame(loop);
 }

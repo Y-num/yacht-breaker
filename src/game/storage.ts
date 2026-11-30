@@ -1,12 +1,12 @@
 import { SANCTUARY_UPGRADES } from './catalog';
 import type { MetaSaveData, SanctuaryUpgradeId, WeaponId } from './types';
 
-const STORAGE_KEY = 'survivor_chain_save_v2';
+const STORAGE_KEY = 'relic_survivor_save_v3';
 
 export function createDefaultSave(): MetaSaveData {
   return {
-    bestTimeSec: 0,
-    lastTimeSec: 0,
+    bestFloor: 0,
+    lastFloor: 0,
     bestKills: 0,
     totalRuns: 0,
     soulShards: 0,
@@ -14,11 +14,11 @@ export function createDefaultSave(): MetaSaveData {
       deck_slots: 0,
       vitality: 0,
       attack_power: 0,
-      move_magnet: 0,
+      loot_fortune: 0,
       haste_mastery: 0,
       starter_core: 0,
     },
-    discoveredWeapons: ['iron_sword'],
+    discoveredWeapons: ['iron_sword', 'hunter_bow'],
   };
 }
 
@@ -34,8 +34,8 @@ export function loadMetaSave(): MetaSaveData {
     const parsed = JSON.parse(raw) as Partial<MetaSaveData>;
     const base = createDefaultSave();
     return {
-      bestTimeSec: typeof parsed.bestTimeSec === 'number' ? parsed.bestTimeSec : 0,
-      lastTimeSec: typeof parsed.lastTimeSec === 'number' ? parsed.lastTimeSec : 0,
+      bestFloor: typeof parsed.bestFloor === 'number' ? parsed.bestFloor : 0,
+      lastFloor: typeof parsed.lastFloor === 'number' ? parsed.lastFloor : 0,
       bestKills: typeof parsed.bestKills === 'number' ? parsed.bestKills : 0,
       totalRuns: typeof parsed.totalRuns === 'number' ? parsed.totalRuns : 0,
       soulShards: typeof parsed.soulShards === 'number' ? parsed.soulShards : 0,
@@ -70,11 +70,4 @@ export function getUpgradeCost(
   const def = SANCTUARY_UPGRADES.find((u) => u.id === id);
   if (!def) return 999;
   return def.baseCost + currentLevel * def.costStep;
-}
-
-export function formatTimeMMSS(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${m}:${rem.toString().padStart(2, '0')}`;
 }

@@ -3,89 +3,105 @@ import { EVOLUTION_RECIPES } from '../catalog';
 import { SurvivorEngine } from '../engine';
 import { createDefaultSave, saveMetaSave } from '../storage';
 
-describe('SurvivorEngine Arena, Weapon Deck, Cores & Evolutions', () => {
+describe('SurvivorEngine Auto-Pilot, 3-Socket Crafting & Evolutions', () => {
   beforeEach(() => {
     saveMetaSave(createDefaultSave());
   });
 
-  it('spawns initial swarm and fires auto-weapons in 2D arena combat', () => {
-    const engine = new SurvivorEngine(() => 0.3);
-    engine.startRun();
-
-    expect(engine.phase).toBe('combat');
-    expect(engine.deck.length).toBe(1);
-    expect(engine.deck[0].weaponId).toBe('iron_sword');
-    expect(engine.enemies.length).toBeGreaterThanOrEqual(4);
-
-    for (let i = 0; i < 40; i++) {
-      engine.update(0.05);
-    }
-
-    expect(engine.elapsedSec).toBeGreaterThan(1.5);
-  });
-
-  it('surfaces guaranteed Mythic Evolution in draft for all 6 weapon + core recipes', () => {
-    const engine = new SurvivorEngine(() => 0.3);
-    engine.startRun();
-
-    for (const recipe of EVOLUTION_RECIPES) {
-      const base = engine.createEquippedWeapon(recipe.baseWeaponId);
-      base.stars = 2;
-      base.cores = [recipe.requiredCoreId, 'core_giant'];
-      engine.deck = [base];
-
-      engine.openDraft(true);
-      expect(engine.phase).toBe('draft');
-      const evoOpt = engine.draftOptions.find((o) => o.kind === 'evolution');
-      expect(evoOpt).toBeDefined();
-      if (evoOpt && evoOpt.kind === 'evolution') {
-        expect(evoOpt.recipe.resultWeaponId).toBe(recipe.resultWeaponId);
-        expect(engine.selectDraftOption(evoOpt.uid)).toBe(true);
-        expect(engine.deck[0].weaponId).toBe(recipe.resultWeaponId);
-        // Preserves stars & second core!
-        expect(engine.deck[0].stars).toBe(2);
-        expect(engine.deck[0].cores).toEqual(['core_giant']);
-      }
-    }
-  });
-
-  it('triggers poison death-nova chain explosion when poisoned enemy dies', () => {
+  it('auto-pilots player to dodge threats and collect dropped ground loot', () => {
     const engine = new SurvivorEngine(() => 0.3);
     engine.startRun();
     engine.enemies = [];
 
-    const a = engine.spawnEnemy('slime');
-    const b = engine.spawnEnemy('slime');
-    a.x = 600;
-    a.y = 600;
-    a.poison = 5;
-    a.hp = 1;
+    const startX = engine.playerX;
+    engine.groundLoots.push({
+      id: 999,
+      x: startX + 190,
+      y: engine.playerY,
+      vx: 0,
+      vy: 0,
+      rarity: 'epic',
+      sprite: './assets/items/13.png',
+      label: '爆炎コア',
+      payload: { kind: 'core', coreId: 'core_ignite' },
+    });
 
-    b.x = 630;
-    b.y = 600;
-    const prevBHp = b.hp;
-
-    // Trigger poison DoT tick
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 45; i++) {
       engine.update(0.05);
     }
 
-    expect(b.hp).toBeLessThan(prevBHp);
-    expect(b.poison).toBeGreaterThan(0);
+    expect(engine.playerX).toBeGreaterThan(startX + 30);
+    expect(engine.groundLoots.length).toBe(0);
+    expect(
+      engine.lootTray.some((t) => t.kind === 'core' && t.coreId === 'core_ignite')
+    ).toBe(true);
   });
 
-  it('computes orbital shield positions and supports deck reordering', () => {
+  it('sockets up to 3 cores, rotates oldest core on 4th, and evolves all 6 mythic weapons', () => {
     const engine = new SurvivorEngine(() => 0.3);
     engine.startRun();
 
-    const shieldWpn = engine.createEquippedWeapon('iron_shield');
-    shieldWpn.cores = ['core_multi'];
-    engine.deck.push(shieldWpn);
+    engine.lootTray = [
+      { uid: 'c1', kind: 'core', coreId: 'core_multi', rarity: 'rare' },
+      { uid: 'c2', kind: 'core', coreId: 'core_giant', rarity: 'rare' },
+      { uid: 'c3', kind: 'core', coreId: 'core_haste', rarity: 'rare' },
+      { uid: 'c4', kind: 'core', coreId: 'core_chain', rarity: 'rare' },
+    ];
 
-    const orbs = engine.getOrbitalPositions(shieldWpn);
-    expect(orbs.length).toBe(4); // 2 base + 2 from core_multi
+    expect(engine.socketCoreFromTray('c1', 0)).toBe(true);
+    expect(engine.socketCoreFromTray('c2', 0)).toBe(true);
+    expect(engine.socketCoreFromTray('c3', 0)).toBe(true);
+    expect(engine.deck[0]!.cores).toEqual(['core_multi', 'core_giant', 'core_haste']);
 
-    expect(engine.swapDeckOrder(0, 1)).toBe(true);
-    expect(engine.deck[0].weaponId).toBe('iron_shield');
+    // 4th core cycles core_multi back to lootTray
+    expect(engine.socketCoreFromTray('c4', 0)).toBe(true);
+    expect(engine.deck[0]!.cores).toEqual(['core_giant', 'core_haste', 'core_chain']);
+    expect(
+      engine.lootTray.some((t) => t.kind === 'core' && t.coreId === 'core_multi')
+    ).toBe(true);
+
+    // Test all 6 Mythic Evolutions via tray catalyst (preserving existing 3 cores!)
+    for (const recipe of EVOLUTION_RECIPES) {
+      const w = engine.createEquippedWeapon(recipe.baseWeaponId);
+      w.stars = 3;
+      w.cores = ['core_giant', 'core_multi'];
+      engine.deck[0] = w;
+      engine.lootTray = [
+        { uid: 'evo_cat', kind: 'core', coreId: recipe.requiredCoreId, rarity: 'epic' },
+      ];
+
+      expect(engine.getReadyEvolution(0)?.resultWeaponId).toBe(recipe.resultWeaponId);
+      expect(engine.evolveSlot(0)).toBe(true);
+      expect(engine.deck[0]!.weaponId).toBe(recipe.resultWeaponId);
+      expect(engine.deck[0]!.stars).toBe(3);
+      expect(engine.deck[0]!.cores).toEqual(['core_giant', 'core_multi']);
+
+      // Evolved weapon can still absorb base weapon copies up to ★5!
+      engine.lootTray.push({
+        uid: 'base_dup',
+        kind: 'weapon',
+        weaponId: recipe.baseWeaponId,
+        rarity: 'common',
+      });
+      expect(engine.starMergeSlot(0)).toBe(true);
+      expect(engine.deck[0]!.stars).toBe(4);
+    }
+  });
+
+  it('converts all tray items into permanent ATK% & HP via salvageAllTray', () => {
+    const engine = new SurvivorEngine(() => 0.3);
+    engine.startRun();
+    engine.hp = 60;
+    engine.lootTray = [
+      { uid: 't1', kind: 'core', coreId: 'core_vamp', rarity: 'rare' },
+      { uid: 't2', kind: 'weapon', weaponId: 'fire_staff', rarity: 'common' },
+      { uid: 't3', kind: 'core', coreId: 'core_haste', rarity: 'rare' },
+    ];
+
+    const count = engine.salvageAllTray();
+    expect(count).toBe(3);
+    expect(engine.lootTray.length).toBe(0);
+    expect(engine.forgeAtkBonus).toBeCloseTo(0.12);
+    expect(engine.hp).toBeGreaterThan(60);
   });
 });

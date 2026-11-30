@@ -38,9 +38,11 @@ export type SanctuaryUpgradeId =
   | 'deck_slots'
   | 'vitality'
   | 'attack_power'
-  | 'move_magnet'
+  | 'loot_fortune'
   | 'haste_mastery'
   | 'starter_core';
+
+export type LootRarity = 'common' | 'rare' | 'epic' | 'mythic';
 
 export interface WeaponDef {
   id: WeaponId;
@@ -53,8 +55,8 @@ export interface WeaponDef {
   pierce: number;
   areaScale: number;
   color: string;
-  desc: string;
-  synergyDesc: string;
+  shortDesc: string;
+  chainDesc: string;
 }
 
 export interface ModCoreDef {
@@ -63,7 +65,7 @@ export interface ModCoreDef {
   shortName: string;
   sprite: string;
   color: string;
-  desc: string;
+  shortDesc: string;
 }
 
 export interface EvolutionRecipe {
@@ -93,48 +95,44 @@ export interface SanctuaryUpgradeDef {
 export interface EquippedWeapon {
   uid: string;
   weaponId: WeaponId;
-  stars: 1 | 2 | 3;
-  cores: ModCoreId[];
+  stars: number; // 1..5
+  cores: ModCoreId[]; // up to 3 sockets!
   cdRemaining: number;
   cdTotal: number;
+  nextDmgMult: number;
   flashTimer: number;
+  chainLinkTimer: number; // visual link flash to neighbor
 }
 
-export type DraftOption =
+export type TrayItem =
   | {
       uid: string;
-      kind: 'evolution';
-      slotIndex: number;
-      recipe: EvolutionRecipe;
-    }
-  | {
-      uid: string;
-      kind: 'weapon_new';
+      kind: 'weapon';
       weaponId: WeaponId;
+      rarity: LootRarity;
     }
   | {
       uid: string;
-      kind: 'weapon_upgrade';
-      slotIndex: number;
-      weaponId: WeaponId;
-      nextStars: 2 | 3;
-    }
-  | {
-      uid: string;
-      kind: 'core_socket';
+      kind: 'core';
       coreId: ModCoreId;
-      targetSlotIndex: number;
-      triggersEvoHint: boolean;
-    }
-  | {
-      uid: string;
-      kind: 'relic';
-      relicId: RelicId;
-    }
-  | {
-      uid: string;
-      kind: 'heal_boost';
+      rarity: LootRarity;
     };
+
+export interface GroundLoot {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rarity: LootRarity;
+  sprite: string;
+  label: string;
+  payload:
+    | { kind: 'weapon'; weaponId: WeaponId }
+    | { kind: 'core'; coreId: ModCoreId }
+    | { kind: 'relic'; relicId: RelicId }
+    | { kind: 'heart'; heal: number };
+}
 
 export type EnemyArchetype =
   | 'slime'
@@ -157,7 +155,6 @@ export interface ArenaEnemy {
   maxHp: number;
   speed: number;
   damage: number;
-  xpValue: number;
   poison: number;
   burn: number;
   hitFlash: number;
@@ -175,7 +172,6 @@ export type ProjectileStyle =
   | 'slash_wave'
   | 'arrow'
   | 'dagger'
-  | 'fireball'
   | 'boomerang'
   | 'arcane_orb'
   | 'enemy_orb';
@@ -203,7 +199,6 @@ export interface ArenaProjectile {
   venom: number;
   chainCount: number;
   vampRatio: number;
-  explodeRadius: number;
   hitIds: Set<number>;
 }
 
@@ -245,15 +240,6 @@ export interface BlastRing {
   maxLife: number;
 }
 
-export interface ArenaPickup {
-  id: number;
-  kind: 'xp' | 'heart' | 'chest';
-  x: number;
-  y: number;
-  value: number;
-  magnetized: boolean;
-}
-
 export interface FloatingDamage {
   x: number;
   y: number;
@@ -266,8 +252,8 @@ export interface FloatingDamage {
 }
 
 export interface MetaSaveData {
-  bestTimeSec: number;
-  lastTimeSec: number;
+  bestFloor: number;
+  lastFloor: number;
   bestKills: number;
   totalRuns: number;
   soulShards: number;
@@ -275,9 +261,4 @@ export interface MetaSaveData {
   discoveredWeapons: WeaponId[];
 }
 
-export type GamePhase =
-  | 'sanctuary'
-  | 'combat'
-  | 'draft'
-  | 'paused'
-  | 'gameover';
+export type GamePhase = 'sanctuary' | 'combat' | 'paused' | 'gameover';

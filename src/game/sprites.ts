@@ -1,3 +1,4 @@
+import { MOD_CORES, RELICS, WEAPONS } from './catalog';
 import type { EnemyArchetype } from './types';
 
 export interface AnimClip {
@@ -134,12 +135,8 @@ export function preloadBattleSprites(): void {
     getLoadedImage(spec.src);
   }
   getLoadedImage(CHEST_SHEET_SPEC.src);
-  for (const itemIcon of [
-    './assets/items/28.png',
-    './assets/items/74.png',
-    './assets/items/53.png',
-    './assets/items/49.png',
-  ]) {
-    getLoadedImage(itemIcon);
-  }
+  for (const w of Object.values(WEAPONS)) getLoadedImage(w.sprite);
+  for (const c of Object.values(MOD_CORES)) getLoadedImage(c.sprite);
+  for (const r of Object.values(RELICS)) getLoadedImage(r.sprite);
+  getLoadedImage('./assets/items/10.png');
 }

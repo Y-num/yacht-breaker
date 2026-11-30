@@ -1,6 +1,6 @@
+import { FLOOR_BIOMES } from './catalog';
 import { ARENA_H, ARENA_W, type SurvivorEngine } from './engine';
 import {
-  CHEST_SHEET_SPEC,
   ENEMY_SPRITE_SPECS,
   HERO_SPRITE_SPEC,
   getLoadedImage,
@@ -8,22 +8,37 @@ import {
   type AnimClip,
   type SpriteSheetSpec,
 } from './sprites';
-import type { ArenaEnemy } from './types';
+import type { ArenaEnemy, LootRarity } from './types';
+
+const RARITY_COLORS: Record<LootRarity, string> = {
+  common: '#cbd5e1',
+  rare: '#38bdf8',
+  epic: '#d946ef',
+  mythic: '#facc15',
+};
 
 export class ArenaRenderer {
   private ctx: CanvasRenderingContext2D;
   private time = 0;
-  private floorPattern: CanvasPattern | null = null;
+  private viewW = 400;
+  private viewH = 300;
+  private biomePatterns: Array<CanvasPattern | null> = [];
 
   constructor(private canvas: HTMLCanvasElement) {
     const c = canvas.getContext('2d');
     if (!c) throw new Error('2D context unavailable');
     this.ctx = c;
     preloadBattleSprites();
-    this.floorPattern = this.buildPixelStonePattern();
+    this.biomePatterns = FLOOR_BIOMES.map((b) =>
+      this.createBiomeTilePattern(b.bg, b.slab, b.highlight)
+    );
   }
 
-  private buildPixelStonePattern(): CanvasPattern | null {
+  private createBiomeTilePattern(
+    bg: string,
+    slab: string,
+    highlight: string
+  ): CanvasPattern | null {
     if (typeof document === 'undefined') return null;
     const tile = document.createElement('canvas');
     tile.width = 64;
@@ -31,53 +46,50 @@ export class ArenaRenderer {
     const tctx = tile.getContext('2d');
     if (!tctx) return null;
 
-    // Base dark dungeon slate
-    tctx.fillStyle = '#121926';
+    tctx.fillStyle = bg;
     tctx.fillRect(0, 0, 64, 64);
 
-    // Cobblestone slabs
-    tctx.fillStyle = '#182232';
+    tctx.fillStyle = slab;
     tctx.fillRect(2, 2, 28, 28);
     tctx.fillRect(34, 2, 28, 28);
     tctx.fillRect(2, 34, 18, 28);
     tctx.fillRect(24, 34, 38, 28);
 
-    // Pixel highlights & subtle moss accents
-    tctx.fillStyle = '#202d42';
+    tctx.fillStyle = highlight;
     tctx.fillRect(4, 4, 24, 2);
     tctx.fillRect(36, 4, 24, 2);
     tctx.fillRect(26, 36, 34, 2);
 
-    tctx.fillStyle = '#0c111a';
+    tctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
     tctx.fillRect(0, 31, 64, 2);
     tctx.fillRect(31, 0, 2, 32);
     tctx.fillRect(21, 32, 2, 32);
-
-    tctx.fillStyle = 'rgba(52, 211, 153, 0.08)';
-    tctx.fillRect(6, 24, 4, 4);
-    tctx.fillRect(48, 54, 6, 4);
 
     return this.ctx.createPattern(tile, 'repeat');
   }
 
   public resize(): void {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    this.canvas.width = Math.floor(w * dpr);
-    this.canvas.height = Math.floor(h * dpr);
-    this.canvas.style.width = `${w}px`;
-    this.canvas.style.height = `${h}px`;
+    this.viewW = rect.width;
+    this.viewH = rect.height;
+    this.canvas.width = Math.floor(rect.width * dpr);
+    this.canvas.height = Math.floor(rect.height * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   public render(engine: SurvivorEngine, dt: number): void {
-    this.time += dt;
+    this.time += dt * engine.speedMult;
     const ctx = this.ctx;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const vw = this.viewW;
+    const vh = this.viewH;
+    if (vw <= 0 || vh <= 0) return;
 
-    ctx.fillStyle = '#070b12';
+    const biomeIdx = (engine.floor - 1) % FLOOR_BIOMES.length;
+    const biome = FLOOR_BIOMES[biomeIdx];
+
+    ctx.fillStyle = '#060910';
     ctx.fillRect(0, 0, vw, vh);
 
     let shakeX = 0;
@@ -94,9 +106,9 @@ export class ArenaRenderer {
     ctx.imageSmoothingEnabled = false;
     ctx.translate(-camX, -camY);
 
-    this.drawArenaFloor(ctx);
+    this.drawArenaFloor(ctx, biomeIdx, biome.border);
     this.drawHazards(ctx, engine);
-    this.drawPickups(ctx, engine);
+    this.drawGroundLoots(ctx, engine);
     this.drawBlastRings(ctx, engine);
     this.drawLasers(ctx, engine);
     this.drawChainArcs(ctx, engine);
@@ -107,16 +119,14 @@ export class ArenaRenderer {
 
     ctx.restore();
 
-    // Screen-space indicators: off-screen chest pointers, boss HP bar, banner, joystick
-    this.drawOffscreenChestIndicators(ctx, engine, camX, camY, vw, vh);
-
+    // Screen-space Boss bar, Banner & Virtual Thumbstick
     const activeBoss = engine.enemies.find((e) => e.isBoss);
     if (activeBoss) {
       this.drawBossBar(ctx, vw, activeBoss);
     }
 
     if (engine.banner) {
-      this.drawCenterBanner(ctx, vw, engine.banner.text, engine.banner.color);
+      this.drawBanner(ctx, vw, engine.banner.text, engine.banner.color);
     }
 
     if (engine.joystickVisual) {
@@ -124,21 +134,25 @@ export class ArenaRenderer {
     }
   }
 
-  private drawArenaFloor(ctx: CanvasRenderingContext2D): void {
-    if (this.floorPattern) {
-      ctx.fillStyle = this.floorPattern;
+  private drawArenaFloor(
+    ctx: CanvasRenderingContext2D,
+    biomeIdx: number,
+    borderColor: string
+  ): void {
+    const pat = this.biomePatterns[biomeIdx];
+    if (pat) {
+      ctx.fillStyle = pat;
       ctx.fillRect(0, 0, ARENA_W, ARENA_H);
     } else {
       ctx.fillStyle = '#121926';
       ctx.fillRect(0, 0, ARENA_W, ARENA_H);
     }
 
-    // Glowing arena boundary
-    ctx.strokeStyle = '#f59e0b';
+    ctx.strokeStyle = borderColor;
     ctx.lineWidth = 5;
     ctx.strokeRect(2, 2, ARENA_W - 4, ARENA_H - 4);
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.22)';
-    ctx.lineWidth = 16;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.lineWidth = 14;
     ctx.strokeRect(8, 8, ARENA_W - 16, ARENA_H - 16);
   }
 
@@ -159,59 +173,64 @@ export class ArenaRenderer {
     }
   }
 
-  private drawPickups(ctx: CanvasRenderingContext2D, engine: SurvivorEngine): void {
-    const bob = Math.sin(this.time * 5) * 2.5;
-    const chestImg = getLoadedImage(CHEST_SHEET_SPEC.src);
+  private drawGroundLoots(
+    ctx: CanvasRenderingContext2D,
+    engine: SurvivorEngine
+  ): void {
+    const bob = Math.sin(this.time * 6) * 3.5;
 
-    for (const pk of engine.pickups) {
-      if (pk.kind === 'xp') {
-        ctx.fillStyle = pk.value >= 12 ? '#facc15' : '#38bdf8';
-        ctx.beginPath();
-        ctx.moveTo(pk.x, pk.y - 6 + bob * 0.5);
-        ctx.lineTo(pk.x + 5, pk.y + bob * 0.5);
-        ctx.lineTo(pk.x, pk.y + 6 + bob * 0.5);
-        ctx.lineTo(pk.x - 5, pk.y + bob * 0.5);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(pk.x - 1.5, pk.y - 1.5 + bob * 0.5, 3, 3);
-      } else if (pk.kind === 'heart') {
-        ctx.fillStyle = '#fb7185';
-        ctx.beginPath();
-        ctx.arc(pk.x - 3.5, pk.y - 2 + bob, 4.5, 0, Math.PI * 2);
-        ctx.arc(pk.x + 3.5, pk.y - 2 + bob, 4.5, 0, Math.PI * 2);
-        ctx.lineTo(pk.x, pk.y + 7 + bob);
-        ctx.closePath();
-        ctx.fill();
-      } else if (pk.kind === 'chest') {
-        // Golden beacon aura + pixel-art chest sprite!
-        ctx.save();
-        ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
-        ctx.beginPath();
-        ctx.arc(pk.x, pk.y, 24 + Math.sin(this.time * 6) * 4, 0, Math.PI * 2);
-        ctx.fill();
+    for (const gl of engine.groundLoots) {
+      const beamColor = RARITY_COLORS[gl.rarity];
+      const beamH =
+        gl.rarity === 'mythic'
+          ? 74
+          : gl.rarity === 'epic'
+            ? 56
+            : gl.rarity === 'rare'
+              ? 40
+              : 24;
 
-        if (chestImg) {
-          const frame = Math.floor(this.time * 4) % 2; // closed gleaming frames 0..1
-          const dw = 44;
-          const dh = (CHEST_SHEET_SPEC.frameH / CHEST_SHEET_SPEC.frameW) * dw;
-          ctx.drawImage(
-            chestImg,
-            frame * CHEST_SHEET_SPEC.frameW,
-            0,
-            CHEST_SHEET_SPEC.frameW,
-            CHEST_SHEET_SPEC.frameH,
-            pk.x - dw / 2,
-            pk.y - dh * 0.65 + bob,
-            dw,
-            dh
-          );
-        } else {
-          ctx.fillStyle = '#facc15';
-          ctx.fillRect(pk.x - 12, pk.y - 10, 24, 20);
-        }
-        ctx.restore();
+      ctx.save();
+
+      // Ground glow ellipse
+      ctx.fillStyle = beamColor;
+      ctx.globalAlpha = 0.25;
+      ctx.beginPath();
+      ctx.ellipse(gl.x, gl.y + 8, 15, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Vertical Diablo-style loot pillar!
+      const grad = ctx.createLinearGradient(gl.x, gl.y + 6, gl.x, gl.y - beamH);
+      grad.addColorStop(0, beamColor);
+      grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.globalAlpha = gl.rarity === 'common' ? 0.35 : 0.68;
+      ctx.fillStyle = grad;
+      const bw = gl.rarity === 'mythic' ? 14 : 10;
+      ctx.fillRect(gl.x - bw / 2, gl.y - beamH, bw, beamH + 6);
+
+      ctx.globalAlpha = 1;
+      const img = getLoadedImage(gl.sprite);
+      if (img) {
+        const sz = gl.rarity === 'mythic' ? 30 : 26;
+        ctx.drawImage(img, gl.x - sz / 2, gl.y - sz / 2 + bob, sz, sz);
+      } else {
+        ctx.fillStyle = beamColor;
+        ctx.beginPath();
+        ctx.arc(gl.x, gl.y + bob, 8, 0, Math.PI * 2);
+        ctx.fill();
       }
+
+      if (gl.rarity === 'epic' || gl.rarity === 'mythic') {
+        ctx.font = '800 10px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+        ctx.lineWidth = 3;
+        ctx.strokeText(gl.label, gl.x, gl.y - 18 + bob);
+        ctx.fillStyle = beamColor;
+        ctx.fillText(gl.label, gl.x, gl.y - 18 + bob);
+      }
+
+      ctx.restore();
     }
   }
 
@@ -223,7 +242,6 @@ export class ArenaRenderer {
     vw: number,
     vh: number
   ): void {
-    // Cull off-screen enemies with generous margin for large boss sprites
     const margin = 120;
     const visibleEnemies = engine.enemies.filter(
       (e) =>
@@ -235,17 +253,12 @@ export class ArenaRenderer {
 
     type DrawItem = { y: number; kind: 'hero' } | { y: number; kind: 'enemy'; e: ArenaEnemy };
     const list: DrawItem[] = [{ y: engine.playerY, kind: 'hero' }];
-    for (const e of visibleEnemies) {
-      list.push({ y: e.y, kind: 'enemy', e });
-    }
+    for (const e of visibleEnemies) list.push({ y: e.y, kind: 'enemy', e });
     list.sort((a, b) => a.y - b.y);
 
     for (const item of list) {
-      if (item.kind === 'hero') {
-        this.drawHeroSprite(ctx, engine);
-      } else {
-        this.drawEnemySprite(ctx, item.e);
-      }
+      if (item.kind === 'hero') this.drawHeroSprite(ctx, engine);
+      else this.drawEnemySprite(ctx, item.e);
     }
   }
 
@@ -272,9 +285,7 @@ export class ArenaRenderer {
 
     ctx.save();
     ctx.translate(cx, cy + 12);
-    if (flipHoriz) {
-      ctx.scale(-1, 1);
-    }
+    if (flipHoriz) ctx.scale(-1, 1);
     ctx.drawImage(
       img,
       sx,
@@ -300,7 +311,6 @@ export class ArenaRenderer {
 
     ctx.save();
 
-    // Ground shadow
     ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
     ctx.beginPath();
     ctx.ellipse(px, py + 14, 18, 6, 0, 0, Math.PI * 2);
@@ -315,13 +325,9 @@ export class ArenaRenderer {
     let frameIdx = Math.floor(this.time * (engine.isMoving ? 12 : clip.fps));
     if (engine.attackAnim > 0) {
       clip = spec.attack;
-      frameIdx = Math.min(
-        clip.frames - 1,
-        Math.floor((1 - engine.attackAnim) * clip.frames)
-      );
+      frameIdx = Math.min(clip.frames - 1, Math.floor((1 - engine.attackAnim) * clip.frames));
     }
 
-    // hero.png natively faces LEFT -> flip when facing RIGHT (!facingLeft)
     const drew = this.drawSheetFrame(
       ctx,
       spec,
@@ -330,7 +336,7 @@ export class ArenaRenderer {
       px,
       py - bob,
       !engine.facingLeft,
-      0.95
+      0.92
     );
 
     if (!drew) {
@@ -340,10 +346,9 @@ export class ArenaRenderer {
       ctx.fill();
     }
 
-    // Shield bubble
     if (engine.shield > 0) {
       ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
-      ctx.fillStyle = 'rgba(16, 185, 129, 0.13)';
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(px, py - 4, 28, 0, Math.PI * 2);
@@ -351,20 +356,14 @@ export class ArenaRenderer {
       ctx.stroke();
     }
 
-    // Compact world HP bar right under hero's feet
-    const bw = 44;
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
-    ctx.fillRect(px - bw / 2 - 1, py + 19, bw + 2, 6);
+    const bw = 46;
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+    ctx.fillRect(px - bw / 2 - 1, py + 18, bw + 2, 6);
     ctx.fillStyle = '#fb7185';
-    ctx.fillRect(px - bw / 2, py + 20, bw * Math.max(0, engine.hp / engine.maxHp), 4);
+    ctx.fillRect(px - bw / 2, py + 19, bw * Math.max(0, engine.hp / engine.maxHp), 4);
     if (engine.shield > 0) {
       ctx.fillStyle = '#34d399';
-      ctx.fillRect(
-        px - bw / 2,
-        py + 17,
-        bw * Math.min(1, engine.shield / engine.maxHp),
-        2.5
-      );
+      ctx.fillRect(px - bw / 2, py + 16, bw * Math.min(1, engine.shield / engine.maxHp), 2.5);
     }
 
     ctx.restore();
@@ -373,21 +372,19 @@ export class ArenaRenderer {
   private drawEnemySprite(ctx: CanvasRenderingContext2D, e: ArenaEnemy): void {
     ctx.save();
 
-    // Charger/Boss dash telegraph line!
     if (e.aiState === 'windup') {
       ctx.strokeStyle = 'rgba(244, 63, 94, 0.55)';
       ctx.lineWidth = e.radius * 0.75;
       ctx.setLineDash([8, 8]);
       ctx.beginPath();
       ctx.moveTo(e.x, e.y);
-      ctx.lineTo(e.x + e.dashDirX * 220, e.y + e.dashDirY * 220);
+      ctx.lineTo(e.x + e.dashDirX * 210, e.y + e.dashDirY * 210);
       ctx.stroke();
       ctx.setLineDash([]);
     }
 
-    // Elite / Boss golden ring under feet
     if (e.isElite || e.isBoss) {
-      ctx.strokeStyle = e.isBoss ? 'rgba(244, 63, 94, 0.7)' : 'rgba(250, 204, 21, 0.65)';
+      ctx.strokeStyle = e.isBoss ? 'rgba(244, 63, 94, 0.75)' : 'rgba(250, 204, 21, 0.65)';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.ellipse(e.x, e.y + 12, e.radius * 1.1, e.radius * 0.45, 0, 0, Math.PI * 2);
@@ -411,18 +408,8 @@ export class ArenaRenderer {
       frameIdx = Math.floor(this.time * clip.fps);
     }
 
-    // Monster sheets natively face RIGHT -> flip when facingLeft is true!
-    const scale = e.isBoss ? 1.05 : e.isElite ? 0.92 : 0.86;
-    const drew = this.drawSheetFrame(
-      ctx,
-      spec,
-      clip,
-      frameIdx,
-      e.x,
-      e.y,
-      e.facingLeft,
-      scale
-    );
+    const scale = e.isBoss ? 1.02 : e.isElite ? 0.9 : 0.84;
+    const drew = this.drawSheetFrame(ctx, spec, clip, frameIdx, e.x, e.y, e.facingLeft, scale);
 
     if (!drew) {
       ctx.fillStyle = '#ef4444';
@@ -431,17 +418,14 @@ export class ArenaRenderer {
       ctx.fill();
     }
 
-    // Status tint overlay icons (Poison / Burn)
     if (e.poison > 0 || e.burn > 0) {
       ctx.font = '700 10px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      const statusStr = `${e.poison > 0 ? '☠️' : ''}${e.burn > 0 ? '🔥' : ''}`;
-      ctx.fillText(statusStr, e.x, e.y - e.radius - 10);
+      ctx.fillText(`${e.poison > 0 ? '☠️' : ''}${e.burn > 0 ? '🔥' : ''}`, e.x, e.y - e.radius - 10);
     }
 
-    // Damaged HP bar for non-bosses
     if (!e.isBoss && e.hp < e.maxHp) {
-      const bw = Math.max(28, e.radius * 1.8);
+      const bw = Math.max(26, e.radius * 1.8);
       const bx = e.x - bw / 2;
       const by = e.y - e.radius - 8;
       ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
@@ -458,13 +442,13 @@ export class ArenaRenderer {
     engine: SurvivorEngine
   ): void {
     for (const w of engine.deck) {
-      if (w.weaponId !== 'iron_shield' && w.weaponId !== 'evo_aegis') continue;
+      if (!w || (w.weaponId !== 'iron_shield' && w.weaponId !== 'evo_aegis')) continue;
       const orbs = engine.getOrbitalPositions(w);
       for (const orb of orbs) {
         ctx.save();
         ctx.fillStyle =
           w.weaponId === 'evo_aegis'
-            ? 'rgba(45, 212, 191, 0.28)'
+            ? 'rgba(45, 212, 191, 0.3)'
             : 'rgba(52, 211, 153, 0.22)';
         ctx.beginPath();
         ctx.arc(orb.x, orb.y, orb.radius, 0, Math.PI * 2);
@@ -493,13 +477,13 @@ export class ArenaRenderer {
         ctx.strokeStyle = p.color;
         ctx.lineWidth = 7;
         ctx.beginPath();
-        ctx.arc(-p.radius * 0.35, 0, p.radius, -1.05, 1.05);
+        ctx.arc(-p.radius * 0.35, 0, p.radius, -1.08, 1.08);
         ctx.stroke();
 
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(-p.radius * 0.3, 0, p.radius * 0.92, -0.85, 0.85);
+        ctx.arc(-p.radius * 0.3, 0, p.radius * 0.92, -0.88, 0.88);
         ctx.stroke();
       } else if (p.style === 'boomerang') {
         ctx.strokeStyle = p.color;
@@ -511,7 +495,7 @@ export class ArenaRenderer {
         if (p.sprite) {
           const img = getLoadedImage(p.sprite);
           if (img) {
-            const sz = p.radius * 1.8;
+            const sz = p.radius * 1.85;
             ctx.drawImage(img, -sz / 2, -sz / 2, sz, sz);
           }
         }
@@ -575,7 +559,7 @@ export class ArenaRenderer {
       ctx.stroke();
 
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = l.width * 0.4 * alpha;
+      ctx.lineWidth = l.width * 0.42 * alpha;
       ctx.beginPath();
       ctx.moveTo(l.x1, l.y1);
       ctx.lineTo(l.x2, l.y2);
@@ -610,7 +594,7 @@ export class ArenaRenderer {
       const alpha = Math.min(1, (pop.life / pop.maxLife) * 1.4);
       ctx.save();
       ctx.globalAlpha = alpha;
-      const sz = Math.round(14 * pop.scale);
+      const sz = Math.round(13 * pop.scale);
       ctx.font = `800 ${sz}px system-ui, sans-serif`;
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
       ctx.lineWidth = 3.5;
@@ -621,88 +605,45 @@ export class ArenaRenderer {
     }
   }
 
-  private drawOffscreenChestIndicators(
-    ctx: CanvasRenderingContext2D,
-    engine: SurvivorEngine,
-    camX: number,
-    camY: number,
-    vw: number,
-    vh: number
-  ): void {
-    for (const pk of engine.pickups) {
-      if (pk.kind !== 'chest') continue;
-      if (
-        pk.x >= camX + 30 &&
-        pk.x <= camX + vw - 30 &&
-        pk.y >= camY + 30 &&
-        pk.y <= camY + vh - 30
-      ) {
-        continue;
-      }
-
-      const ang = Math.atan2(pk.y - engine.playerY, pk.x - engine.playerX);
-      const pad = 42;
-      const ix = Math.max(pad, Math.min(vw - pad, vw / 2 + Math.cos(ang) * (vw / 2 - pad)));
-      const iy = Math.max(85, Math.min(vh - 110, vh / 2 + Math.sin(ang) * (vh / 2 - pad)));
-
-      ctx.save();
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
-      ctx.strokeStyle = '#facc15';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(ix, iy, 18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.font = '800 13px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#fef08a';
-      ctx.fillText('📦', ix, iy);
-      ctx.restore();
-    }
-  }
-
   private drawBossBar(
     ctx: CanvasRenderingContext2D,
     vw: number,
     boss: ArenaEnemy
   ): void {
-    const barW = Math.min(420, vw - 40);
+    const barW = Math.min(360, vw - 32);
     const x = (vw - barW) / 2;
-    const y = vw <= 680 ? 108 : 74;
+    const y = 52;
 
     ctx.save();
     ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
-    ctx.fillRect(x - 4, y - 4, barW + 8, 20);
+    ctx.fillRect(x - 3, y - 3, barW + 6, 18);
     ctx.fillStyle = '#e11d48';
     ctx.fillRect(x, y, barW * Math.max(0, boss.hp / boss.maxHp), 12);
     ctx.strokeStyle = '#facc15';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(x, y, barW, 12);
 
-    ctx.font = '800 12px system-ui, sans-serif';
+    ctx.font = '800 11px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#fef08a';
-    ctx.fillText(`👑 ${boss.name}  ${Math.max(0, boss.hp)}/${boss.maxHp}`, vw / 2, y - 9);
+    ctx.fillText(`👑 ${boss.name}  ${Math.max(0, boss.hp)}/${boss.maxHp}`, vw / 2, y - 7);
     ctx.restore();
   }
 
-  private drawCenterBanner(
+  private drawBanner(
     ctx: CanvasRenderingContext2D,
     vw: number,
     text: string,
     color: string
   ): void {
-    const y = vw <= 680 ? 146 : 112;
     ctx.save();
-    ctx.font = '900 15px system-ui, sans-serif';
+    ctx.font = '900 14px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
-    ctx.lineWidth = 4.5;
-    ctx.strokeText(text, vw / 2, y);
+    ctx.lineWidth = 4;
+    ctx.strokeText(text, vw / 2, 82);
     ctx.fillStyle = color;
-    ctx.fillText(text, vw / 2, y);
+    ctx.fillText(text, vw / 2, 82);
     ctx.restore();
   }
 
@@ -710,26 +651,32 @@ export class ArenaRenderer {
     ctx: CanvasRenderingContext2D,
     joy: { originX: number; originY: number; curX: number; curY: number }
   ): void {
-    const maxR = 46;
-    const dx = joy.curX - joy.originX;
-    const dy = joy.curY - joy.originY;
+    const rect = this.canvas.getBoundingClientRect();
+    const ox = joy.originX - rect.left;
+    const oy = joy.originY - rect.top;
+    const cx = joy.curX - rect.left;
+    const cy = joy.curY - rect.top;
+
+    const maxR = 42;
+    const dx = cx - ox;
+    const dy = cy - oy;
     const dist = Math.hypot(dx, dy);
     const clamped = Math.min(maxR, dist);
-    const kx = dist > 0 ? joy.originX + (dx / dist) * clamped : joy.originX;
-    const ky = dist > 0 ? joy.originY + (dy / dist) * clamped : joy.originY;
+    const kx = dist > 0 ? ox + (dx / dist) * clamped : ox;
+    const ky = dist > 0 ? oy + (dy / dist) * clamped : oy;
 
     ctx.save();
     ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
     ctx.fillStyle = 'rgba(15, 23, 42, 0.3)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(joy.originX, joy.originY, maxR, 0, Math.PI * 2);
+    ctx.arc(ox, oy, maxR, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.78)';
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.8)';
     ctx.beginPath();
-    ctx.arc(kx, ky, 18, 0, Math.PI * 2);
+    ctx.arc(kx, ky, 16, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }

@@ -9,11 +9,17 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="theme-color" content="#070b12" />
-    <title>SURVIVOR CHAIN — 大群殲滅×魔改造ビルド録</title>
+    <title>RELIC SURVIVOR — 無限階層ハクスラ大群録</title>
   </head>
   <body>
-    <canvas id="game-canvas"></canvas>
-    <div id="ui-root"></div>
+    <div id="app-shell">
+      <div id="battle-stage">
+        <canvas id="battle-canvas"></canvas>
+        <div id="stage-hud"></div>
+      </div>
+      <div id="craft-dock"></div>
+      <div id="overlay-root"></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

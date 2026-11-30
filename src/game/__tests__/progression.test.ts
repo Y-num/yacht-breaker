@@ -2,38 +2,56 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { SurvivorEngine } from '../engine';
 import { createDefaultSave, loadMetaSave, saveMetaSave } from '../storage';
 
-describe('Record Milestones, Chests & Sanctuary Meta-Progression', () => {
+describe('Floor Boss Progression & Sanctuary Meta-Save', () => {
   beforeEach(() => {
     saveMetaSave(createDefaultSave());
   });
 
-  it('spawns bonus chest & shards upon breaking previous survival time record', () => {
+  it('spawns Floor Boss on target kills, explodes loot fountain, and advances to Floor 2 breaking record', () => {
     const seeded = createDefaultSave();
-    seeded.lastTimeSec = 2;
-    seeded.bestTimeSec = 3;
+    seeded.lastFloor = 1;
+    seeded.bestFloor = 1;
     saveMetaSave(seeded);
 
     const engine = new SurvivorEngine(() => 0.25);
     engine.startRun();
-    engine.enemies = []; // Keep player safe while timer advances
+    expect(engine.floor).toBe(1);
 
-    for (let i = 0; i < 70; i++) {
+    // Reach floorTargetKills to summon Floor Boss
+    engine.floorKills = engine.floorTargetKills;
+    engine.update(0.05);
+
+    const boss = engine.enemies.find((e) => e.isBoss);
+    expect(boss).toBeDefined();
+
+    // Equip mythic weapon and slay Floor Boss
+    engine.deck[0] = engine.createEquippedWeapon('evo_laevateinn');
+    engine.deck[0]!.stars = 5;
+    boss!.x = engine.playerX + 30;
+    boss!.y = engine.playerY;
+    boss!.hp = 1;
+    engine.deck[0]!.cdRemaining = 0.01;
+
+    engine.update(0.05);
+    expect(engine.bossesKilled).toBe(1);
+    expect(engine.groundLoots.length).toBeGreaterThanOrEqual(3);
+
+    // Advance transition timer (1.25s) to warp to Floor 2
+    for (let i = 0; i < 35; i++) {
       engine.update(0.05);
     }
 
+    expect(engine.floor).toBe(2);
     expect(engine.passedLastRecord).toBe(true);
-    expect(engine.passedBestRecord).toBe(true);
-    expect(engine.recordBonusShards).toBe(10); // +4 last +6 best
-    expect(engine.pickups.some((p) => p.kind === 'chest')).toBe(true);
+    expect(engine.recordBonusShards).toBeGreaterThan(0);
 
     engine.retreatRun();
-    expect(engine.phase).toBe('gameover');
     const saved = loadMetaSave();
-    expect(saved.bestTimeSec).toBeGreaterThanOrEqual(3);
+    expect(saved.bestFloor).toBe(2);
     expect(saved.soulShards).toBeGreaterThanOrEqual(15);
   });
 
-  it('applies Sanctuary upgrades for extra deck slots and starter cores', () => {
+  it('unlocks extra deck slots and starter loot packs via Sanctuary', () => {
     const seeded = createDefaultSave();
     seeded.soulShards = 200;
     saveMetaSave(seeded);
@@ -44,7 +62,7 @@ describe('Record Milestones, Chests & Sanctuary Meta-Progression', () => {
     expect(engine.buySanctuaryUpgrade('starter_core')).toBe(true);
 
     engine.startRun();
-    expect(engine.getMaxDeckSlots()).toBe(6);
-    expect(engine.deck[0].cores.length).toBe(1);
+    expect(engine.deck.length).toBe(6);
+    expect(engine.lootTray.length).toBeGreaterThanOrEqual(2);
   });
 });
