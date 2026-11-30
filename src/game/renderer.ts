@@ -220,7 +220,7 @@ export class ArenaRenderer {
         ctx.fill();
       }
 
-      if (gl.rarity === 'epic' || gl.rarity === 'mythic') {
+      if (gl.rarity === 'mythic') {
         ctx.font = '800 10px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.strokeStyle = 'rgba(0,0,0,0.9)';
@@ -419,9 +419,19 @@ export class ArenaRenderer {
     }
 
     if (e.poison > 0 || e.burn > 0) {
-      ctx.font = '700 10px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(`${e.poison > 0 ? '☠️' : ''}${e.burn > 0 ? '🔥' : ''}`, e.x, e.y - e.radius - 10);
+      const pipY = e.y - e.radius - 11;
+      if (e.poison > 0) {
+        ctx.fillStyle = '#c084fc';
+        ctx.beginPath();
+        ctx.arc(e.x - (e.burn > 0 ? 4 : 0), pipY, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (e.burn > 0) {
+        ctx.fillStyle = '#fb923c';
+        ctx.beginPath();
+        ctx.arc(e.x + (e.poison > 0 ? 4 : 0), pipY, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     if (!e.isBoss && e.hp < e.maxHp) {
@@ -590,7 +600,9 @@ export class ArenaRenderer {
 
   private drawPopups(ctx: CanvasRenderingContext2D, engine: SurvivorEngine): void {
     ctx.textAlign = 'center';
-    for (const pop of engine.popups) {
+    const visible =
+      engine.popups.length > 22 ? engine.popups.slice(-22) : engine.popups;
+    for (const pop of visible) {
       const alpha = Math.min(1, (pop.life / pop.maxLife) * 1.4);
       ctx.save();
       ctx.globalAlpha = alpha;
