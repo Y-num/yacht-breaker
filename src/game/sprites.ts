@@ -1,4 +1,4 @@
-import { MOD_CORES, RELICS, WEAPONS } from './catalog';
+import { MOD_CORES, RELICS, SKILL_NODES, WEAPONS } from './catalog';
 import type { EnemyArchetype } from './types';
 
 export interface AnimClip {
@@ -13,7 +13,6 @@ export interface SpriteSheetSpec {
   frameW: number;
   frameH: number;
   drawHeight: number;
-  /** Fraction from top of cell where feet touch the ground (0..1) */
   footAnchorY: number;
   flipX: boolean;
   idle: AnimClip;
@@ -38,34 +37,78 @@ export const ENEMY_SPRITE_SPECS: Record<EnemyArchetype, SpriteSheetSpec> = {
     src: './assets/monsters/slime.png',
     frameW: 141,
     frameH: 107,
-    drawHeight: 50,
+    drawHeight: 48,
     footAnchorY: 0.78,
     flipX: true,
     idle: { row: 0, startCol: 0, frames: 5, fps: 7 },
     attack: { row: 1, startCol: 0, frames: 5, fps: 12 },
     hit: { row: 4, startCol: 2, frames: 2, fps: 8 },
   },
+  slime_venom: {
+    src: './assets/monsters/slime_alt.png',
+    frameW: 141,
+    frameH: 107,
+    drawHeight: 50,
+    footAnchorY: 0.78,
+    flipX: true,
+    idle: { row: 0, startCol: 0, frames: 5, fps: 8 },
+    attack: { row: 1, startCol: 0, frames: 5, fps: 13 },
+    hit: { row: 4, startCol: 2, frames: 2, fps: 8 },
+  },
+  bat: {
+    src: './assets/monsters/bat.png',
+    frameW: 121,
+    frameH: 89,
+    drawHeight: 48,
+    footAnchorY: 0.82,
+    flipX: true,
+    idle: { row: 0, startCol: 0, frames: 5, fps: 10 },
+    attack: { row: 1, startCol: 0, frames: 5, fps: 13 },
+    hit: { row: 3, startCol: 2, frames: 2, fps: 8 },
+  },
+  snake: {
+    src: './assets/monsters/snake.png',
+    frameW: 147,
+    frameH: 94,
+    drawHeight: 48,
+    footAnchorY: 0.84,
+    flipX: true,
+    idle: { row: 0, startCol: 0, frames: 5, fps: 8 },
+    attack: { row: 1, startCol: 0, frames: 5, fps: 13 },
+    hit: { row: 3, startCol: 2, frames: 2, fps: 8 },
+  },
   goblin: {
     src: './assets/monsters/boar.png',
     frameW: 239,
     frameH: 178,
-    drawHeight: 66,
+    drawHeight: 64,
     footAnchorY: 0.82,
     flipX: true,
     idle: { row: 0, startCol: 0, frames: 6, fps: 8 },
     attack: { row: 2, startCol: 0, frames: 6, fps: 13 },
     hit: { row: 3, startCol: 2, frames: 3, fps: 9 },
   },
-  knight: {
-    src: './assets/monsters/reptile.png',
-    frameW: 248,
-    frameH: 151,
-    drawHeight: 70,
-    footAnchorY: 0.88,
+  mushroom: {
+    src: './assets/monsters/mushroom.png',
+    frameW: 192,
+    frameH: 153,
+    drawHeight: 58,
+    footAnchorY: 0.84,
     flipX: true,
     idle: { row: 0, startCol: 0, frames: 5, fps: 7 },
+    attack: { row: 2, startCol: 0, frames: 5, fps: 11 },
+    hit: { row: 6, startCol: 0, frames: 3, fps: 8 },
+  },
+  dino: {
+    src: './assets/monsters/dino.png',
+    frameW: 154,
+    frameH: 118,
+    drawHeight: 56,
+    footAnchorY: 0.82,
+    flipX: true,
+    idle: { row: 0, startCol: 0, frames: 5, fps: 8 },
     attack: { row: 1, startCol: 0, frames: 5, fps: 13 },
-    hit: { row: 2, startCol: 3, frames: 2, fps: 9 },
+    hit: { row: 3, startCol: 3, frames: 2, fps: 8 },
   },
   pyromancer: {
     src: './assets/monsters/ghost.png',
@@ -78,11 +121,44 @@ export const ENEMY_SPRITE_SPECS: Record<EnemyArchetype, SpriteSheetSpec> = {
     attack: { row: 2, startCol: 0, frames: 6, fps: 12 },
     hit: { row: 4, startCol: 4, frames: 2, fps: 8 },
   },
+  knight: {
+    src: './assets/monsters/reptile.png',
+    frameW: 248,
+    frameH: 151,
+    drawHeight: 68,
+    footAnchorY: 0.88,
+    flipX: true,
+    idle: { row: 0, startCol: 0, frames: 5, fps: 7 },
+    attack: { row: 1, startCol: 0, frames: 5, fps: 13 },
+    hit: { row: 2, startCol: 3, frames: 2, fps: 9 },
+  },
+  mimic: {
+    src: './assets/monsters/mimic.png',
+    frameW: 213,
+    frameH: 172,
+    drawHeight: 68,
+    footAnchorY: 0.85,
+    flipX: true,
+    idle: { row: 0, startCol: 0, frames: 6, fps: 8 },
+    attack: { row: 1, startCol: 0, frames: 6, fps: 12 },
+    hit: { row: 4, startCol: 0, frames: 1, fps: 6 },
+  },
   elite_ogre: {
     src: './assets/monsters/giant.png',
     frameW: 385,
     frameH: 318,
-    drawHeight: 112,
+    drawHeight: 108,
+    footAnchorY: 0.76,
+    flipX: true,
+    idle: { row: 0, startCol: 0, frames: 7, fps: 7 },
+    attack: { row: 1, startCol: 0, frames: 6, fps: 12 },
+    hit: { row: 3, startCol: 4, frames: 4, fps: 8 },
+  },
+  boss_titan: {
+    src: './assets/monsters/giant_alt.png',
+    frameW: 385,
+    frameH: 318,
+    drawHeight: 116,
     footAnchorY: 0.76,
     flipX: true,
     idle: { row: 0, startCol: 0, frames: 7, fps: 7 },
@@ -93,7 +169,18 @@ export const ENEMY_SPRITE_SPECS: Record<EnemyArchetype, SpriteSheetSpec> = {
     src: './assets/monsters/dragon.png',
     frameW: 258,
     frameH: 209,
-    drawHeight: 118,
+    drawHeight: 116,
+    footAnchorY: 0.88,
+    flipX: true,
+    idle: { row: 0, startCol: 0, frames: 5, fps: 7 },
+    attack: { row: 1, startCol: 0, frames: 5, fps: 11 },
+    hit: { row: 3, startCol: 2, frames: 3, fps: 9 },
+  },
+  boss_gold_dragon: {
+    src: './assets/monsters/dragon_gold.png',
+    frameW: 258,
+    frameH: 209,
+    drawHeight: 124,
     footAnchorY: 0.88,
     flipX: true,
     idle: { row: 0, startCol: 0, frames: 5, fps: 7 },
@@ -108,12 +195,6 @@ export const CHEST_SHEET_SPEC = {
   frameH: 88,
   frames: 6,
 };
-
-export const BIOME_BG_SRCS = [
-  './assets/bg/bg1.png',
-  './assets/bg/bg2.png',
-  './assets/bg/bg3.png',
-];
 
 const imageCache = new Map<string, HTMLImageElement>();
 
@@ -138,5 +219,6 @@ export function preloadBattleSprites(): void {
   for (const w of Object.values(WEAPONS)) getLoadedImage(w.sprite);
   for (const c of Object.values(MOD_CORES)) getLoadedImage(c.sprite);
   for (const r of Object.values(RELICS)) getLoadedImage(r.sprite);
+  for (const n of SKILL_NODES) getLoadedImage(n.sprite);
   getLoadedImage('./assets/items/10.png');
 }

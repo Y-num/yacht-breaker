@@ -34,13 +34,27 @@ export type RelicId =
   | 'ancient_anvil'
   | 'wind_boots';
 
-export type SanctuaryUpgradeId =
-  | 'deck_slots'
-  | 'vitality'
-  | 'attack_power'
-  | 'loot_fortune'
-  | 'haste_mastery'
-  | 'starter_core';
+export type SkillNodeId =
+  | 'origin'
+  | 'atk_1'
+  | 'unlock_blood'
+  | 'deck_slot_5'
+  | 'deck_slot_6'
+  | 'evo_mastery'
+  | 'loot_rate'
+  | 'starter_pack'
+  | 'mimic_hunter'
+  | 'convert_boost'
+  | 'boss_bounty'
+  | 'haste_1'
+  | 'unlock_thunder'
+  | 'unlock_arcane'
+  | 'chain_amp'
+  | 'overdrive'
+  | 'vit_1'
+  | 'unlock_barrier'
+  | 'regen_shield'
+  | 'phoenix_revive';
 
 export type LootRarity = 'common' | 'rare' | 'epic' | 'mythic';
 
@@ -49,6 +63,7 @@ export interface WeaponDef {
   name: string;
   sprite: string;
   isEvolved?: boolean;
+  unlockNodeId?: SkillNodeId;
   cooldown: number;
   baseDamage: number;
   projectiles: number;
@@ -64,6 +79,7 @@ export interface ModCoreDef {
   name: string;
   shortName: string;
   sprite: string;
+  unlockNodeId?: SkillNodeId;
   color: string;
   shortDesc: string;
 }
@@ -82,26 +98,37 @@ export interface RelicDef {
   desc: string;
 }
 
-export interface SanctuaryUpgradeDef {
-  id: SanctuaryUpgradeId;
+export interface SkillNodeDef {
+  id: SkillNodeId;
   name: string;
   sprite: string;
+  branch: 'core' | 'offense' | 'loot' | 'chain' | 'defense';
+  color: string;
+  /** Position in percent (0..100) on the node graph canvas */
+  x: number;
+  y: number;
+  parentId: SkillNodeId | null;
   maxLevel: number;
   baseCost: number;
   costStep: number;
   desc: (lv: number) => string;
 }
 
+export interface DropDeckConfig {
+  weapons: WeaponId[];
+  cores: ModCoreId[];
+}
+
 export interface EquippedWeapon {
   uid: string;
   weaponId: WeaponId;
   stars: number; // 1..5
-  cores: ModCoreId[]; // up to 3 sockets!
+  cores: ModCoreId[]; // up to 3 sockets
   cdRemaining: number;
   cdTotal: number;
   nextDmgMult: number;
   flashTimer: number;
-  chainLinkTimer: number; // visual link flash to neighbor
+  chainLinkTimer: number;
 }
 
 export type TrayItem =
@@ -136,11 +163,19 @@ export interface GroundLoot {
 
 export type EnemyArchetype =
   | 'slime'
+  | 'slime_venom'
+  | 'bat'
+  | 'snake'
   | 'goblin'
-  | 'knight'
+  | 'mushroom'
+  | 'dino'
   | 'pyromancer'
+  | 'knight'
+  | 'mimic'
   | 'elite_ogre'
-  | 'boss_dragon';
+  | 'boss_titan'
+  | 'boss_dragon'
+  | 'boss_gold_dragon';
 
 export interface ArenaEnemy {
   id: number;
@@ -257,7 +292,8 @@ export interface MetaSaveData {
   bestKills: number;
   totalRuns: number;
   soulShards: number;
-  upgrades: Record<SanctuaryUpgradeId, number>;
+  nodes: Record<SkillNodeId, number>;
+  dropDeck: DropDeckConfig;
   discoveredWeapons: WeaponId[];
 }
 

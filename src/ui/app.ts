@@ -1,21 +1,49 @@
 import { sfx } from '../game/audio';
 import {
+  ALL_CORE_IDS,
+  BASE_WEAPON_IDS,
+  DROP_DECK_PRESETS,
   EVOLUTION_RECIPES,
   FLOOR_BIOMES,
   MOD_CORES,
   RELICS,
-  SANCTUARY_UPGRADES,
+  SKILL_NODE_MAP,
+  SKILL_NODES,
   WEAPONS,
 } from '../game/catalog';
 import { MAX_SOCKETS, MAX_TRAY, type SurvivorEngine } from '../game/engine';
 import type { ArenaRenderer } from '../game/renderer';
-import { getUpgradeCost } from '../game/storage';
-import type { SanctuaryUpgradeId } from '../game/types';
+import {
+  MAX_DECK_CORES,
+  MAX_DECK_WEAPONS,
+  MIN_DECK_CORES,
+  MIN_DECK_WEAPONS,
+  getSkillNodeCost,
+  isCoreUnlocked,
+  isNodeReachable,
+  isWeaponUnlocked,
+} from '../game/storage';
+import type {
+  ModCoreId,
+  SkillNodeDef,
+  SkillNodeId,
+  WeaponId,
+} from '../game/types';
 
 type DockSelection =
   | { type: 'deck'; slot: number }
   | { type: 'tray'; uid: string }
   | null;
+
+type SanctuaryTab = 'tree' | 'deck';
+
+const BRANCH_LABELS: Record<SkillNodeDef['branch'], string> = {
+  core: '✨ 起点',
+  offense: '⚔️ 攻撃・装備枠',
+  loot: '💎 ドロップ・財宝',
+  chain: '⚡ 連鎖・速度',
+  defense: '🛡️ 耐久・復活',
+};
 
 function iconImg(src: string, alt: string, size: '' | 'sm' | 'lg' = ''): string {
   const cls = size ? `pixel-icon ${size}` : 'pixel-icon';
@@ -25,6 +53,8 @@ function iconImg(src: string, alt: string, size: '' | 'sm' | 'lg' = ''): string 
 export class GameAppUI {
   private selection: DockSelection = null;
   private showGuideModal = false;
+  private sanctuaryTab: SanctuaryTab = 'tree';
+  private selectedNodeId: SkillNodeId = 'atk_1';
 
   private shellEl: HTMLElement;
   private stageHudEl: HTMLElement;
@@ -254,7 +284,7 @@ export class GameAppUI {
     // 1. Relics & One-Tap Bulk Convert Bar
     const relicIcons =
       this.engine.relics.size === 0
-        ? '<span style="color:var(--muted);">👑秘宝: ボスや強敵からドロップ</span>'
+        ? '<span style="color:var(--muted);">👑秘宝: ボスや黄金ミミックからドロップ</span>'
         : Array.from(this.engine.relics)
             .map((rId) => {
               const r = RELICS[rId];
@@ -265,12 +295,12 @@ export class GameAppUI {
     const totalAtkPct = Math.round(
       (this.engine.forgeAtkBonus +
         this.engine.chaliceBonus +
-        (this.engine.meta.upgrades.attack_power ?? 0) * 0.15) *
+        this.engine.nodeLv('atk_1') * 0.14) *
         100
     );
     const trayCount = this.engine.lootTray.length;
     const convertGainPct = Math.round(
-      trayCount * 4 * (this.engine.relics.has('greed_crown') ? 1.5 : 1)
+      trayCount * this.engine.getConvertAtkPerItem() * 100
     );
 
     // 2. Equipped Deck Row (4..6 slots)
@@ -561,110 +591,518 @@ export class GameAppUI {
     });
   }
 
+  // ==========================================
+  // SANCTUARY: SKILL NODE TREE & DROP DECK
+  // ==========================================
+
+  private countAffordableNodes(): number {
+    const meta = this.engine.meta;
+    let count = 0;
+    for (const n of SKILL_NODES) {
+      if (n.id === 'origin') continue;
+      const lv = meta.nodes[n.id] ?? 0;
+      if (lv >= n.maxLevel) continue;
+      if (!isNodeReachable(n.id, meta.nodes)) continue;
+      if (meta.soulShards >= getSkillNodeCost(n.id, lv)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   private renderSanctuaryOverlay(): void {
     const meta = this.engine.meta;
+    const affordableCount = this.countAffordableNodes();
+    const activeEvos = this.engine.getActiveDeckEvolutions();
+    const starter1 = WEAPONS[meta.dropDeck.weapons[0]];
+    const starter2 = WEAPONS[meta.dropDeck.weapons[1]];
 
-    const upgHtml = SANCTUARY_UPGRADES.map((u) => {
-      const lv = meta.upgrades[u.id] ?? 0;
-      const isMax = lv >= u.maxLevel;
-      const cost = getUpgradeCost(u.id, lv);
-      const canAfford = !isMax && meta.soulShards >= cost;
-
-      return `
-        <div class="upg-item">
-          <div style="display:flex;align-items:center;gap:9px;">
-            ${iconImg(u.sprite, u.name)}
-            <div>
-              <div style="font-size:13px;font-weight:900;">
-                ${u.name} <span style="color:var(--cyan);font-size:11px;">Lv.${lv}/${u.maxLevel}</span>
-              </div>
-              <div style="font-size:11px;color:var(--muted);margin-top:2px;line-height:1.3;">
-                ${u.desc(lv)}
-              </div>
-            </div>
-          </div>
-          <button
-            class="btn-buy ${canAfford ? 'affordable' : ''}"
-            data-upg="${u.id}"
-            ${!canAfford ? 'disabled' : ''}
-          >
-            ${isMax ? 'MAX' : `💎 ${cost}`}
-          </button>
-        </div>
-      `;
-    }).join('');
+    const tabBodyHtml =
+      this.sanctuaryTab === 'tree'
+        ? this.buildSkillTreeTabHtml()
+        : this.buildDropDeckTabHtml();
 
     const guideModal = this.showGuideModal ? this.buildGuideSheetHtml() : '';
 
     this.overlayEl.innerHTML = `
       <div class="overlay-screen">
-        <div class="sheet-box">
-          <div style="text-align:center;padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:12px;">
+        <div class="sheet-box sanctuary-sheet">
+          <div class="sanctuary-header">
             <div class="logo-text">⚔️ RELIC SURVIVOR</div>
-            <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">
-              オート移動AI × 無限階層ハクスラドロップ × リアルタイム3ソケット合体無双
+            <div style="font-size:11px;color:var(--muted);margin-top:2px;">
+              14種の魔物＆ボス × カスタムドロップデッキ × 拠点ノード強化ツリー
             </div>
 
             <div class="title-diorama" aria-hidden="true">
               <div class="diorama-sprite diorama-hero" style="background-image:url('./assets/chars/hero.png')"></div>
-              <span style="font-size:14px;font-weight:900;color:var(--gold);padding-bottom:14px;">⚡VS⚡</span>
+              <span style="font-size:13px;font-weight:900;color:var(--gold);padding-bottom:12px;">⚡VS⚡</span>
               <div class="diorama-sprite diorama-slime" style="background-image:url('./assets/monsters/slime.png')"></div>
-              <div class="diorama-sprite diorama-dragon" style="background-image:url('./assets/monsters/dragon.png')"></div>
+              <div class="diorama-sprite diorama-mimic" style="background-image:url('./assets/monsters/mimic.png')"></div>
+              <div class="diorama-sprite diorama-dragon" style="background-image:url('./assets/monsters/dragon_gold.png')"></div>
             </div>
 
             <div class="record-row">
               <div class="record-cell">
                 <div style="font-size:10px;color:var(--muted);">🚩 前回到達</div>
-                <div style="font-size:17px;font-weight:900;color:var(--cyan);margin-top:2px;">FLOOR ${meta.lastFloor}</div>
+                <div style="font-size:16px;font-weight:900;color:var(--cyan);margin-top:2px;">FLOOR ${meta.lastFloor}</div>
               </div>
               <div class="record-cell">
                 <div style="font-size:10px;color:var(--muted);">👑 最高到達</div>
-                <div style="font-size:17px;font-weight:900;color:var(--gold);margin-top:2px;">FLOOR ${meta.bestFloor}</div>
+                <div style="font-size:16px;font-weight:900;color:var(--gold);margin-top:2px;">FLOOR ${meta.bestFloor}</div>
               </div>
               <div class="record-cell">
                 <div style="font-size:10px;color:var(--muted);">💎 ソウル結晶</div>
-                <div style="font-size:17px;font-weight:900;color:#d946ef;margin-top:2px;">${meta.soulShards}</div>
+                <div style="font-size:16px;font-weight:900;color:#d946ef;margin-top:2px;">${meta.soulShards}</div>
               </div>
             </div>
 
-            <button id="btn-depart" class="btn-start-big">⚔️ 階層遠征へ出撃する</button>
+            <button id="btn-depart" class="btn-start-big">
+              <span>⚔️ 階層遠征へ出撃する</span>
+              <span class="depart-sub">
+                初期装備: ${starter1 ? `${iconImg(starter1.sprite, starter1.name, 'sm')} ${starter1.name}` : ''}
+                ${starter2 ? `＋ ${iconImg(starter2.sprite, starter2.name, 'sm')} ${starter2.name}` : ''}
+                （装備${this.engine.getMaxDeckSlots()}枠）
+              </span>
+            </button>
 
-            <div style="display:flex;justify-content:center;gap:8px;margin-top:9px;">
-              <button id="btn-open-guide" class="mini-btn">📖 神話進化レシピ (${meta.discoveredWeapons.length}/${Object.keys(WEAPONS).length})</button>
+            <div class="sanctuary-util-row">
+              <button id="btn-open-guide" class="mini-btn">📖 進化レシピ (${meta.discoveredWeapons.length}/${Object.keys(WEAPONS).length})</button>
               <button id="btn-sanct-mute" class="mini-btn">${sfx.muted ? '🔇 消音中' : '🔊 効果音ON'}</button>
             </div>
           </div>
 
-          <div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:7px;">
-            🏛️ 遺物聖堂（永続強化・初期ドロップ増加）
+          <div class="sanctuary-tabs" role="tablist">
+            <button
+              class="sanct-tab ${this.sanctuaryTab === 'tree' ? 'active' : ''}"
+              data-sanct-tab="tree"
+              role="tab"
+              aria-selected="${this.sanctuaryTab === 'tree'}"
+            >
+              🌳 ノード強化ツリー
+              ${affordableCount > 0 ? `<span class="tab-pill pulse">${affordableCount}件強化可</span>` : ''}
+            </button>
+            <button
+              class="sanct-tab ${this.sanctuaryTab === 'deck' ? 'active' : ''}"
+              data-sanct-tab="deck"
+              role="tab"
+              aria-selected="${this.sanctuaryTab === 'deck'}"
+            >
+              🃏 ドロップデッキ編成
+              <span class="tab-pill">${activeEvos.length > 0 ? `✨進化${activeEvos.length}種` : `武${meta.dropDeck.weapons.length}/核${meta.dropDeck.cores.length}`}</span>
+            </button>
           </div>
-          <div class="upg-grid">${upgHtml}</div>
+
+          ${tabBodyHtml}
         </div>
       </div>
       ${guideModal}
     `;
 
+    this.bindSanctuaryEvents();
+  }
+
+  private buildSkillTreeTabHtml(): string {
+    const meta = this.engine.meta;
+
+    // SVG connection edges between parent & child nodes
+    const edgesHtml = SKILL_NODES.filter((n) => n.parentId !== null)
+      .map((n) => {
+        const parent = SKILL_NODE_MAP[n.parentId!];
+        const childLv = meta.nodes[n.id] ?? 0;
+        const parentLv = meta.nodes[parent.id] ?? 0;
+        const isUnlockedEdge = childLv > 0;
+        const isReachableEdge = parentLv > 0 && childLv === 0;
+
+        const stroke = isUnlockedEdge
+          ? n.color
+          : isReachableEdge
+            ? 'rgba(250, 204, 21, 0.72)'
+            : 'rgba(148, 163, 184, 0.22)';
+        const strokeWidth = isUnlockedEdge ? '1.35' : isReachableEdge ? '0.95' : '0.65';
+        const dash = isUnlockedEdge ? '' : 'stroke-dasharray="2.2 1.6"';
+
+        return `<line x1="${parent.x}" y1="${parent.y}" x2="${n.x}" y2="${n.y}" stroke="${stroke}" stroke-width="${strokeWidth}" ${dash} stroke-linecap="round" />`;
+      })
+      .join('');
+
+    // Interactive circular/rounded node buttons positioned at (x%, y%)
+    const nodesHtml = SKILL_NODES.map((n) => {
+      const lv = meta.nodes[n.id] ?? 0;
+      const isMax = lv >= n.maxLevel;
+      const reachable = isNodeReachable(n.id, meta.nodes);
+      const cost = getSkillNodeCost(n.id, lv);
+      const affordable = n.id !== 'origin' && !isMax && reachable && meta.soulShards >= cost;
+      const isSelected = this.selectedNodeId === n.id;
+
+      const stateClass =
+        n.id === 'origin'
+          ? 'origin'
+          : isMax
+            ? 'maxed'
+            : lv > 0
+              ? 'unlocked'
+              : reachable
+                ? 'available'
+                : 'locked';
+
+      const pillText =
+        n.id === 'origin'
+          ? '起点'
+          : isMax
+            ? 'MAX'
+            : lv > 0
+              ? `${lv}/${n.maxLevel}`
+              : reachable
+                ? `💎${cost}`
+                : '🔒';
+
+      return `
+        <button
+          class="tree-node ${stateClass} ${affordable ? 'affordable' : ''} ${isSelected ? 'selected' : ''}"
+          style="left:${n.x}%;top:${n.y}%;--node-color:${n.color};"
+          data-node-id="${n.id}"
+          title="${n.name}"
+        >
+          ${iconImg(n.sprite, n.name)}
+          <span class="node-lv-pill">${pillText}</span>
+        </button>
+      `;
+    }).join('');
+
+    // Selected node detail inspector card
+    const selDef = SKILL_NODE_MAP[this.selectedNodeId] ?? SKILL_NODE_MAP.atk_1;
+    const selLv = meta.nodes[selDef.id] ?? 0;
+    const selMax = selLv >= selDef.maxLevel;
+    const selReachable = isNodeReachable(selDef.id, meta.nodes);
+    const selCost = getSkillNodeCost(selDef.id, selLv);
+    const selAffordable =
+      selDef.id !== 'origin' && !selMax && selReachable && meta.soulShards >= selCost;
+    const parentDef = selDef.parentId ? SKILL_NODE_MAP[selDef.parentId] : null;
+
+    const isUnlockNode = selDef.id.startsWith('unlock_');
+    let actionBtnHtml = '';
+    if (selDef.id === 'origin') {
+      actionBtnHtml = `<button class="btn-buy" disabled>✨ 起点解放済</button>`;
+    } else if (selMax) {
+      actionBtnHtml = isUnlockNode
+        ? `<button class="btn-buy affordable" data-jump-deck="1">🃏 デッキへ ➔</button>`
+        : `<button class="btn-buy" disabled>👑 MAX</button>`;
+    } else if (!selReachable && parentDef) {
+      actionBtnHtml = `<button class="btn-buy" data-select-parent="${parentDef.id}">🔒 親ノードを見る</button>`;
+    } else {
+      const label = selLv === 0 ? `解放 💎${selCost}` : `LvUP 💎${selCost}`;
+      const shortage =
+        meta.soulShards < selCost ? ` (不足${selCost - meta.soulShards})` : '';
+      actionBtnHtml = `
+        <button
+          id="btn-upgrade-node"
+          class="btn-buy ${selAffordable ? 'affordable' : ''}"
+          data-upgrade-node="${selDef.id}"
+          ${!selAffordable ? 'disabled' : ''}
+        >
+          ${label}${shortage}
+        </button>
+      `;
+    }
+
+    const reqLine =
+      !selReachable && parentDef
+        ? `<div class="inspector-req">🔒 先に「${parentDef.name}」を解放すると取得できます</div>`
+        : '';
+
+    return `
+      <div class="node-tree-board">
+        <span class="branch-watermark up">⚔️ 攻撃・装備枠</span>
+        <span class="branch-watermark right">💎 財宝・ドロップ</span>
+        <span class="branch-watermark down">⚡ 連鎖・速度</span>
+        <span class="branch-watermark left">🛡️ 耐久・復活</span>
+
+        <svg class="tree-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          ${edgesHtml}
+        </svg>
+        ${nodesHtml}
+      </div>
+
+      <div class="node-inspector" style="--node-color:${selDef.color};">
+        <div class="inspector-main">
+          <div class="inspector-icon-wrap">
+            ${iconImg(selDef.sprite, selDef.name, 'lg')}
+          </div>
+          <div class="inspector-text">
+            <div class="inspector-title-row">
+              <span class="branch-chip" style="color:${selDef.color};border-color:${selDef.color};">${BRANCH_LABELS[selDef.branch]}</span>
+              <strong>${selDef.name}</strong>
+              <span class="inspector-lv">Lv.${selLv}/${selDef.maxLevel}</span>
+            </div>
+            <div class="inspector-desc">${selDef.desc(selLv)}</div>
+            ${reqLine}
+          </div>
+        </div>
+        <div class="inspector-action">
+          ${actionBtnHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  private buildDropDeckTabHtml(): string {
+    const meta = this.engine.meta;
+    const deck = meta.dropDeck;
+    const activeEvos = this.engine.getActiveDeckEvolutions();
+
+    // Quick presets row
+    const presetsHtml = DROP_DECK_PRESETS.map(
+      (p) => `
+        <button class="preset-btn" data-preset-id="${p.id}" title="${p.desc}">
+          <span class="preset-name">${p.name}</span>
+          <span class="preset-desc">${p.desc}</span>
+        </button>
+      `
+    ).join('');
+
+    // Live achievable mythic evolutions banner
+    const evosBannerHtml =
+      activeEvos.length > 0
+        ? `
+          <div class="deck-evo-banner ok">
+            <div class="deck-evo-title">✨ このデッキで成立する神話進化（${activeEvos.length}種）</div>
+            <div class="deck-evo-chips">
+              ${activeEvos
+                .map((r) => {
+                  const res = WEAPONS[r.resultWeaponId];
+                  const base = WEAPONS[r.baseWeaponId];
+                  const core = MOD_CORES[r.requiredCoreId];
+                  return `
+                    <span class="evo-chip" title="${r.title}">
+                      ${iconImg(res.sprite, res.name, 'sm')}
+                      <strong style="color:${res.color}">${res.name}</strong>
+                      <span class="evo-formula">(${base.name}+${core.shortName})</span>
+                    </span>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : `
+          <div class="deck-evo-banner warn">
+            ⚠️ 現在このデッキでは神話進化ペアが未成立です。武器と対応する進化核コアをセットで入れると戦闘中に1タップ神話進化できます！
+          </div>
+        `;
+
+    // Weapons pool grid
+    const weaponCardsHtml = BASE_WEAPON_IDS.map((wId) => {
+      const def = WEAPONS[wId];
+      const unlocked = isWeaponUnlocked(wId, meta.nodes);
+      const deckIdx = deck.weapons.indexOf(wId);
+      const selected = deckIdx !== -1;
+      const evoRecipe = EVOLUTION_RECIPES.find((r) => r.baseWeaponId === wId);
+      const evoHint = evoRecipe
+        ? `✨進化核: ${MOD_CORES[evoRecipe.requiredCoreId].shortName}コア`
+        : '⚡単体高火力・連鎖型';
+
+      let badgeHtml = '';
+      if (!unlocked && def.unlockNodeId) {
+        const uNode = SKILL_NODE_MAP[def.unlockNodeId];
+        badgeHtml = `<span class="deck-badge locked">🔒 ${uNode.name}</span>`;
+      } else if (deckIdx === 0 || deckIdx === 1) {
+        badgeHtml = `<span class="deck-badge starter">⭐初期#${deckIdx + 1}</span>`;
+      } else if (selected) {
+        badgeHtml = `<span class="deck-badge on">✓ ドロップON</span>`;
+      } else {
+        badgeHtml = `<span class="deck-badge off">OFF</span>`;
+      }
+
+      const dataAttr = unlocked
+        ? `data-toggle-weapon="${wId}"`
+        : `data-goto-node="${def.unlockNodeId ?? 'origin'}"`;
+
+      return `
+        <button
+          class="pool-card ${selected ? 'selected' : ''} ${!unlocked ? 'locked' : ''}"
+          ${dataAttr}
+        >
+          ${badgeHtml}
+          <div class="pool-card-head">
+            ${iconImg(def.sprite, def.name)}
+            <div style="min-width:0;text-align:left;">
+              <div class="pool-card-name" style="color:${unlocked ? def.color : 'var(--muted)'}">${def.name}</div>
+              <div class="pool-card-sub">${evoHint}</div>
+            </div>
+          </div>
+          <div class="pool-card-desc">${def.shortDesc}</div>
+        </button>
+      `;
+    }).join('');
+
+    // Mod cores pool grid
+    const coreCardsHtml = ALL_CORE_IDS.map((cId) => {
+      const def = MOD_CORES[cId];
+      const unlocked = isCoreUnlocked(cId, meta.nodes);
+      const selected = deck.cores.includes(cId);
+
+      let badgeHtml = '';
+      if (!unlocked && def.unlockNodeId) {
+        const uNode = SKILL_NODE_MAP[def.unlockNodeId];
+        badgeHtml = `<span class="deck-badge locked">🔒 ${uNode.name}</span>`;
+      } else if (selected) {
+        badgeHtml = `<span class="deck-badge on">✓ ドロップON</span>`;
+      } else {
+        badgeHtml = `<span class="deck-badge off">OFF</span>`;
+      }
+
+      const dataAttr = unlocked
+        ? `data-toggle-core="${cId}"`
+        : `data-goto-node="${def.unlockNodeId ?? 'origin'}"`;
+
+      return `
+        <button
+          class="pool-card ${selected ? 'selected' : ''} ${!unlocked ? 'locked' : ''}"
+          ${dataAttr}
+        >
+          ${badgeHtml}
+          <div class="pool-card-head">
+            ${iconImg(def.sprite, def.name)}
+            <div style="min-width:0;text-align:left;">
+              <div class="pool-card-name" style="color:${unlocked ? def.color : 'var(--muted)'}">${def.name}</div>
+              <div class="pool-card-sub">${unlocked ? 'ドロップ対象切替' : 'タップで解禁ノードへ'}</div>
+            </div>
+          </div>
+          <div class="pool-card-desc">${def.shortDesc}</div>
+        </button>
+      `;
+    }).join('');
+
+    return `
+      <div class="deck-builder-panel">
+        <div class="deck-guide-note">
+          🎯 戦闘中にドロップする武器・コアを絞り込めます！選んだ武器の<strong>先頭2つ（⭐初期#1・#2）</strong>を装備して出撃します。
+        </div>
+
+        <div class="preset-row">${presetsHtml}</div>
+        ${evosBannerHtml}
+
+        <div class="pool-section-title">
+          ⚔️ ドロップ武器デッキ
+          <span class="pool-count">${deck.weapons.length} / ${MAX_DECK_WEAPONS}種（最低${MIN_DECK_WEAPONS}種）</span>
+        </div>
+        <div class="pool-grid">${weaponCardsHtml}</div>
+
+        <div class="pool-section-title" style="margin-top:12px;">
+          💎 ドロップ改造コアデッキ
+          <span class="pool-count">${deck.cores.length} / ${MAX_DECK_CORES}種（最低${MIN_DECK_CORES}種）</span>
+        </div>
+        <div class="pool-grid">${coreCardsHtml}</div>
+      </div>
+    `;
+  }
+
+  private bindSanctuaryEvents(): void {
     this.overlayEl.querySelector('#btn-depart')?.addEventListener('click', () => {
       sfx.unlock();
       this.selection = null;
       this.engine.startRun();
     });
+
     this.overlayEl.querySelector('#btn-open-guide')?.addEventListener('click', () => {
       this.showGuideModal = true;
       this.renderSanctuaryOverlay();
     });
+
     this.overlayEl.querySelector('#btn-close-guide')?.addEventListener('click', () => {
       this.showGuideModal = false;
       this.renderSanctuaryOverlay();
     });
+
     this.overlayEl.querySelector('#btn-sanct-mute')?.addEventListener('click', () => {
       sfx.muted = !sfx.muted;
       this.renderSanctuaryOverlay();
     });
-    this.overlayEl.querySelectorAll('[data-upg]').forEach((el) => {
+
+    // Sanctuary tab switcher
+    this.overlayEl.querySelectorAll('[data-sanct-tab]').forEach((el) => {
       el.addEventListener('click', () => {
-        const id = el.getAttribute('data-upg') as SanctuaryUpgradeId;
-        this.engine.buySanctuaryUpgrade(id);
+        sfx.unlock();
+        const tab = el.getAttribute('data-sanct-tab') as SanctuaryTab;
+        if (this.sanctuaryTab !== tab) {
+          this.sanctuaryTab = tab;
+          this.renderSanctuaryOverlay();
+        }
+      });
+    });
+
+    // Tree node selection
+    this.overlayEl.querySelectorAll('[data-node-id]').forEach((el) => {
+      el.addEventListener('click', () => {
+        sfx.unlock();
+        const id = el.getAttribute('data-node-id') as SkillNodeId;
+        this.selectedNodeId = id;
+        this.renderSanctuaryOverlay();
+      });
+    });
+
+    // Tree node upgrade button
+    this.overlayEl.querySelector('[data-upgrade-node]')?.addEventListener('click', (e) => {
+      sfx.unlock();
+      const id = (e.currentTarget as HTMLElement).getAttribute(
+        'data-upgrade-node'
+      ) as SkillNodeId;
+      this.engine.upgradeSkillNode(id);
+    });
+
+    // Jump to parent node from locked inspector
+    this.overlayEl.querySelector('[data-select-parent]')?.addEventListener('click', (e) => {
+      const parentId = (e.currentTarget as HTMLElement).getAttribute(
+        'data-select-parent'
+      ) as SkillNodeId;
+      this.selectedNodeId = parentId;
+      this.renderSanctuaryOverlay();
+    });
+
+    // Jump to Deck tab after unlocking weapon/core node
+    this.overlayEl.querySelector('[data-jump-deck]')?.addEventListener('click', () => {
+      this.sanctuaryTab = 'deck';
+      this.renderSanctuaryOverlay();
+    });
+
+    // Drop Deck presets
+    this.overlayEl.querySelectorAll('[data-preset-id]').forEach((el) => {
+      el.addEventListener('click', () => {
+        sfx.unlock();
+        const presetId = el.getAttribute('data-preset-id');
+        const preset = DROP_DECK_PRESETS.find((p) => p.id === presetId);
+        if (preset) {
+          this.engine.applyDropDeckPreset(preset.deck);
+        }
+      });
+    });
+
+    // Drop Deck weapon toggle
+    this.overlayEl.querySelectorAll('[data-toggle-weapon]').forEach((el) => {
+      el.addEventListener('click', () => {
+        sfx.unlock();
+        const wId = el.getAttribute('data-toggle-weapon') as WeaponId;
+        this.engine.toggleDropDeckWeapon(wId);
+      });
+    });
+
+    // Drop Deck core toggle
+    this.overlayEl.querySelectorAll('[data-toggle-core]').forEach((el) => {
+      el.addEventListener('click', () => {
+        sfx.unlock();
+        const cId = el.getAttribute('data-toggle-core') as ModCoreId;
+        this.engine.toggleDropDeckCore(cId);
+      });
+    });
+
+    // Locked weapon/core -> jump directly to its unlock node in Skill Tree!
+    this.overlayEl.querySelectorAll('[data-goto-node]').forEach((el) => {
+      el.addEventListener('click', () => {
+        sfx.unlock();
+        const nodeId = el.getAttribute('data-goto-node') as SkillNodeId;
+        this.selectedNodeId = nodeId;
+        this.sanctuaryTab = 'tree';
+        this.renderSanctuaryOverlay();
       });
     });
   }
@@ -712,7 +1150,7 @@ export class GameAppUI {
               ${beatLast ? '🎉 前回到達階層を突破！！' : '⚔️ 遠征帰還'}
             </h2>
             <p style="font-size:12px;color:var(--muted);margin:6px 0 12px;">
-              ソウル結晶💎で聖堂を強化し、次の挑戦でさらに深層を目指しましょう！
+              ソウル結晶💎でノードツリーを伸ばし、ドロップデッキを最適化してさらに深層を目指しましょう！
             </p>
 
             <div class="record-row">
@@ -731,7 +1169,7 @@ export class GameAppUI {
             </div>
 
             <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
-              <button id="btn-to-sanct" class="btn-start-big">🏛️ 遺物聖堂で永続強化する (所持 ${this.engine.meta.soulShards}💎)</button>
+              <button id="btn-to-sanct" class="btn-start-big">🌳 拠点でノード強化＆デッキ編成 (${this.engine.meta.soulShards}💎)</button>
               <button id="btn-retry-now" class="mini-btn" style="padding:11px;">🔄 すぐもう一度出撃する</button>
             </div>
           </div>
@@ -771,10 +1209,11 @@ export class GameAppUI {
       <div class="overlay-screen" style="z-index:50;">
         <div class="sheet-box">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-            <h3 style="margin:0;color:var(--gold);">📖 神話合体進化レシピ＆操作</h3>
+            <h3 style="margin:0;color:var(--gold);">📖 神話合体進化レシピ＆遊び方</h3>
             <button id="btn-close-guide" class="mini-btn">閉じる ✕</button>
           </div>
           <p style="font-size:11.5px;color:#cbd5e1;margin:0 0 10px;line-height:1.45;">
+            ・<strong>ドロップデッキ</strong>で選んだ武器とコアだけがダンジョン内で出現します。<br/>
             ・<strong>同じ武器</strong>を拾うと武器枠に <strong>[⬆️★合体!]</strong> が出現（最大★5で超強化）！<br/>
             ・下のペアが揃うと武器枠に <strong>[✨進化!]</strong> が出現し、1タップで神話武器へ合体進化します（進化後もコア3枠装着可）！
           </p>

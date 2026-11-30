@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MOD_CORES,
   RELICS,
-  SANCTUARY_UPGRADES,
+  SKILL_NODES,
   WEAPONS,
 } from '../catalog';
 import {
@@ -20,16 +20,18 @@ function checkPublicAsset(relUrl: string): void {
 }
 
 describe('Downloaded CC0 Asset Integrity', () => {
-  it('verifies all battle character, monster, and chest sprites exist in public/assets', () => {
+  it('verifies all 14 monster sprites, hero, chest, and CC0 license exist in public/assets', () => {
     checkPublicAsset(HERO_SPRITE_SPEC.src);
     checkPublicAsset(CHEST_SHEET_SPEC.src);
-    for (const spec of Object.values(ENEMY_SPRITE_SPECS)) {
+    const enemySpecs = Object.values(ENEMY_SPRITE_SPECS);
+    expect(enemySpecs.length).toBeGreaterThanOrEqual(14);
+    for (const spec of enemySpecs) {
       checkPublicAsset(spec.src);
     }
     checkPublicAsset('./assets/LICENSE-CC0.txt');
   });
 
-  it('verifies every weapon, mod core, relic, and sanctuary upgrade icon sprite exists', () => {
+  it('verifies every weapon, mod core, relic, and skill node icon sprite exists', () => {
     for (const wpn of Object.values(WEAPONS)) {
       checkPublicAsset(wpn.sprite);
     }
@@ -39,8 +41,9 @@ describe('Downloaded CC0 Asset Integrity', () => {
     for (const relic of Object.values(RELICS)) {
       checkPublicAsset(relic.sprite);
     }
-    for (const upg of SANCTUARY_UPGRADES) {
-      checkPublicAsset(upg.sprite);
+    expect(SKILL_NODES.length).toBe(20);
+    for (const node of SKILL_NODES) {
+      checkPublicAsset(node.sprite);
     }
   });
 });

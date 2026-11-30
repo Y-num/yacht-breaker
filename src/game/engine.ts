@@ -1,20 +1,32 @@
 import { sfx } from './audio';
 import {
-  ALL_CORE_IDS,
   ALL_RELIC_IDS,
-  BASE_WEAPON_IDS,
   EVOLUTION_RECIPES,
+  FLOOR_BIOMES,
   MOD_CORES,
   RELICS,
-  SANCTUARY_UPGRADES,
+  SKILL_NODE_MAP,
   WEAPONS,
 } from './catalog';
-import { getUpgradeCost, loadMetaSave, saveMetaSave } from './storage';
+import {
+  MAX_DECK_CORES,
+  MAX_DECK_WEAPONS,
+  MIN_DECK_CORES,
+  MIN_DECK_WEAPONS,
+  getSkillNodeCost,
+  isCoreUnlocked,
+  isNodeReachable,
+  isWeaponUnlocked,
+  loadMetaSave,
+  sanitizeDropDeck,
+  saveMetaSave,
+} from './storage';
 import type {
   ArenaEnemy,
   ArenaProjectile,
   BlastRing,
   ChainArc,
+  DropDeckConfig,
   EnemyArchetype,
   EquippedWeapon,
   EvolutionRecipe,
@@ -24,8 +36,9 @@ import type {
   GroundLoot,
   LaserBolt,
   MetaSaveData,
+  ModCoreId,
   RelicId,
-  SanctuaryUpgradeId,
+  SkillNodeId,
   TrayItem,
   WeaponId,
 } from './types';
@@ -52,16 +65,17 @@ export class SurvivorEngine {
   public hp = 140;
   public maxHp = 140;
   public shield = 0;
-  public moveSpeed = 228;
-  public pickupPullRadius = 125;
+  public moveSpeed = 230;
+  public pickupPullRadius = 135;
   public invulnTimer = 0;
   public attackAnim = 0;
   public orbitAngle = 0;
+  public phoenixReviveAvailable = false;
 
   // Floor Progression & Records
   public floor = 1;
   public floorKills = 0;
-  public floorTargetKills = 18;
+  public floorTargetKills = 16;
   public floorBossSpawned = false;
   public floorClearTransitionTimer = 0;
 
@@ -79,7 +93,7 @@ export class SurvivorEngine {
   public deck: Array<EquippedWeapon | null> = [];
   public lootTray: TrayItem[] = [];
   public relics = new Set<RelicId>();
-  public forgeAtkBonus = 0; // +0.04 per salvaged drop!
+  public forgeAtkBonus = 0;
   public chaliceBonus = 0;
   private totalWeaponFires = 0;
 
@@ -96,7 +110,7 @@ export class SurvivorEngine {
   public shakeTimer = 0;
   public shakeIntensity = 0;
 
-  // Inputs (Manual override when active)
+  // Inputs
   public keys = new Set<string>();
   public joystickVector: { x: number; y: number } | null = null;
   public joystickVisual: {
@@ -125,27 +139,96 @@ export class SurvivorEngine {
     return `${prefix}_${this.idSeq}`;
   }
 
-  public getMaxDeckSlots(): number {
-    return Math.min(6, 4 + (this.meta.upgrades.deck_slots ?? 0));
+  public nodeLv(id: SkillNodeId): number {
+    return this.meta.nodes[id] ?? 0;
   }
 
-  public buySanctuaryUpgrade(id: SanctuaryUpgradeId): boolean {
-    const def = SANCTUARY_UPGRADES.find((u) => u.id === id);
+  public getMaxDeckSlots(): number {
+    let slots = 4;
+    if (this.nodeLv('deck_slot_5') > 0) slots = 5;
+    if (this.nodeLv('deck_slot_6') > 0) slots = 6;
+    return slots;
+  }
+
+  // ==========================================
+  // SANCTUARY SKILL NODE TREE & DROP DECK
+  // ==========================================
+
+  public upgradeSkillNode(nodeId: SkillNodeId): boolean {
+    const def = SKILL_NODE_MAP[nodeId];
     if (!def) return false;
-    const lv = this.meta.upgrades[id] ?? 0;
+    if (!isNodeReachable(nodeId, this.meta.nodes)) return false;
+
+    const lv = this.nodeLv(nodeId);
     if (lv >= def.maxLevel) return false;
-    const cost = getUpgradeCost(id, lv);
+
+    const cost = getSkillNodeCost(nodeId, lv);
     if (this.meta.soulShards < cost) return false;
 
     this.meta.soulShards -= cost;
-    this.meta.upgrades[id] = lv + 1;
+    this.meta.nodes[nodeId] = lv + 1;
+    this.meta.dropDeck = sanitizeDropDeck(this.meta.dropDeck, this.meta.nodes);
     saveMetaSave(this.meta);
     sfx.playLevelUp();
     this.onStateChange?.();
     return true;
   }
 
+  public toggleDropDeckWeapon(weaponId: WeaponId): boolean {
+    if (!isWeaponUnlocked(weaponId, this.meta.nodes)) return false;
+    const list = [...this.meta.dropDeck.weapons];
+    const idx = list.indexOf(weaponId);
+    if (idx !== -1) {
+      if (list.length <= MIN_DECK_WEAPONS) return false;
+      list.splice(idx, 1);
+    } else {
+      if (list.length >= MAX_DECK_WEAPONS) return false;
+      list.push(weaponId);
+    }
+    this.meta.dropDeck.weapons = list;
+    saveMetaSave(this.meta);
+    this.onStateChange?.();
+    return true;
+  }
+
+  public toggleDropDeckCore(coreId: ModCoreId): boolean {
+    if (!isCoreUnlocked(coreId, this.meta.nodes)) return false;
+    const list = [...this.meta.dropDeck.cores];
+    const idx = list.indexOf(coreId);
+    if (idx !== -1) {
+      if (list.length <= MIN_DECK_CORES) return false;
+      list.splice(idx, 1);
+    } else {
+      if (list.length >= MAX_DECK_CORES) return false;
+      list.push(coreId);
+    }
+    this.meta.dropDeck.cores = list;
+    saveMetaSave(this.meta);
+    this.onStateChange?.();
+    return true;
+  }
+
+  public applyDropDeckPreset(deck: DropDeckConfig): void {
+    this.meta.dropDeck = sanitizeDropDeck(deck, this.meta.nodes);
+    saveMetaSave(this.meta);
+    sfx.playLevelUp();
+    this.onStateChange?.();
+  }
+
+  public getActiveDeckEvolutions(): EvolutionRecipe[] {
+    const wSet = new Set(this.meta.dropDeck.weapons);
+    const cSet = new Set(this.meta.dropDeck.cores);
+    return EVOLUTION_RECIPES.filter(
+      (r) => wSet.has(r.baseWeaponId) && cSet.has(r.requiredCoreId)
+    );
+  }
+
+  // ==========================================
+  // RUN LIFECYCLE
+  // ==========================================
+
   public startRun(): void {
+    this.meta.dropDeck = sanitizeDropDeck(this.meta.dropDeck, this.meta.nodes);
     this.phase = 'combat';
     this.playerX = ARENA_W / 2;
     this.playerY = ARENA_H / 2;
@@ -153,15 +236,19 @@ export class SurvivorEngine {
     this.facingLeft = false;
     this.isMoving = false;
 
-    const vitLv = this.meta.upgrades.vitality ?? 0;
+    const vitLv = this.nodeLv('vit_1');
+    const regenLv = this.nodeLv('regen_shield');
+    const overLv = this.nodeLv('overdrive');
+
     this.maxHp = 140 + vitLv * 30;
     this.hp = this.maxHp;
-    this.shield = 0;
-    this.moveSpeed = 230;
-    this.pickupPullRadius = 135;
+    this.shield = regenLv * 25;
+    this.moveSpeed = 230 * (1 + overLv * 0.14);
+    this.pickupPullRadius = 135 * (1 + overLv * 0.3);
     this.invulnTimer = 0;
     this.attackAnim = 0;
     this.orbitAngle = 0;
+    this.phoenixReviveAvailable = this.nodeLv('phoenix_revive') > 0;
 
     this.floor = 1;
     this.floorKills = 0;
@@ -182,25 +269,34 @@ export class SurvivorEngine {
     this.chaliceBonus = 0;
     this.totalWeaponFires = 0;
 
+    // Equip first 2 weapons from the player's custom Drop Deck!
     const maxSlots = this.getMaxDeckSlots();
     this.deck = Array.from({ length: maxSlots }, () => null);
-    this.deck[0] = this.createEquippedWeapon('iron_sword');
-    this.deck[1] = this.createEquippedWeapon('hunter_bow');
+    const startStars = this.nodeLv('evo_mastery') >= 2 ? 2 : 1;
+    const starterWeapons = this.meta.dropDeck.weapons.slice(0, 2);
+    starterWeapons.forEach((wId, idx) => {
+      const w = this.createEquippedWeapon(wId);
+      w.stars = startStars;
+      this.recomputeWeaponCooldown(w);
+      this.deck[idx] = w;
+    });
 
-    // Give 1 free Mod Core right at start (+ bonus items from starter_core upgrade) so crafting starts immediately!
+    // Starter Supply Pack drawn strictly from the player's Drop Deck!
     this.lootTray = [];
-    const bonusPackCount = 1 + (this.meta.upgrades.starter_core ?? 0);
-    for (let i = 0; i < bonusPackCount; i++) {
-      if (i % 2 === 0) {
-        const coreId = ALL_CORE_IDS[Math.floor(this.rng() * ALL_CORE_IDS.length)];
+    const packCount = 1 + this.nodeLv('starter_pack');
+    const deckCores = this.meta.dropDeck.cores;
+    const deckWeapons = this.meta.dropDeck.weapons;
+    for (let i = 0; i < packCount; i++) {
+      if (i % 2 === 0 && deckCores.length > 0) {
+        const coreId = deckCores[Math.floor(this.rng() * deckCores.length)];
         this.lootTray.push({
           uid: this.nextUid('tray'),
           kind: 'core',
           coreId,
           rarity: 'rare',
         });
-      } else {
-        const wId = BASE_WEAPON_IDS[Math.floor(this.rng() * BASE_WEAPON_IDS.length)];
+      } else if (deckWeapons.length > 0) {
+        const wId = deckWeapons[Math.floor(this.rng() * deckWeapons.length)];
         this.lootTray.push({
           uid: this.nextUid('tray'),
           kind: 'weapon',
@@ -219,16 +315,23 @@ export class SurvivorEngine {
     this.blastRings = [];
     this.groundLoots = [];
     this.popups = [];
-    this.banner = { text: '⚔️ FLOOR 1 — 翠苔の古神殿', color: '#34d399', timer: 2.2 };
+    this.banner = {
+      text: `⚔️ FLOOR 1 — ${FLOOR_BIOMES[0].name}`,
+      color: FLOOR_BIOMES[0].border,
+      timer: 2.2,
+    };
     this.shakeTimer = 0;
     this.spawnTimer = 0.1;
     this.statusTickTimer = 0;
     this.orbitHitCooldowns.clear();
     this.clearTransientInputs();
 
-    for (let i = 0; i < 6; i++) {
-      this.spawnEnemy('slime');
-    }
+    // Initial diverse Floor 1 pack
+    this.spawnEnemy('slime');
+    this.spawnEnemy('slime');
+    this.spawnEnemy('bat');
+    this.spawnEnemy('bat');
+    this.spawnEnemy('snake');
 
     this.onStateChange?.();
   }
@@ -295,12 +398,12 @@ export class SurvivorEngine {
   public recomputeWeaponCooldown(w: EquippedWeapon): void {
     const def = WEAPONS[w.weaponId];
     const hasteCores = w.cores.filter((c) => c === 'core_haste').length;
-    const sanctHaste = Math.max(0.55, 1 - (this.meta.upgrades.haste_mastery ?? 0) * 0.07);
+    const nodeHaste = Math.max(0.55, 1 - this.nodeLv('haste_1') * 0.06);
     const starSpeed = Math.pow(0.92, w.stars - 1);
 
     w.cdTotal = Math.max(
       0.2,
-      Number((def.cooldown * Math.pow(0.72, hasteCores) * sanctHaste * starSpeed).toFixed(2))
+      Number((def.cooldown * Math.pow(0.72, hasteCores) * nodeHaste * starSpeed).toFixed(2))
     );
     w.cdRemaining = Math.min(w.cdRemaining, w.cdTotal);
   }
@@ -309,7 +412,6 @@ export class SurvivorEngine {
   // REAL-TIME 1-TAP / 2-TAP BUILD CRAFTING
   // ==========================================
 
-  /** Check if deck[slotIndex] can Mythic-Evolve via a socketed core OR a core in lootTray! */
   public getReadyEvolution(slotIndex: number): EvolutionRecipe | null {
     const w = this.deck[slotIndex];
     if (!w) return null;
@@ -323,12 +425,10 @@ export class SurvivorEngine {
     return inSocket || inTray ? recipe : null;
   }
 
-  /** Check if lootTray holds a matching copy to star-upgrade deck[slotIndex] */
   public getReadyStarMergeTrayUid(slotIndex: number): string | null {
     const w = this.deck[slotIndex];
     if (!w || w.stars >= MAX_STARS) return null;
 
-    // Evolved weapons can ALSO absorb copies of their base weapon to keep growing to ★5!
     const baseRecipe = EVOLUTION_RECIPES.find((r) => r.resultWeaponId === w.weaponId);
     const match = this.lootTray.find(
       (t) =>
@@ -344,7 +444,6 @@ export class SurvivorEngine {
     const recipe = this.getReadyEvolution(slotIndex);
     if (!w || !recipe) return false;
 
-    // Consume catalyst core from tray first if available, else from socket (leaving socket space open!)
     const trayIdx = this.lootTray.findIndex(
       (t) => t.kind === 'core' && t.coreId === recipe.requiredCoreId
     );
@@ -401,7 +500,6 @@ export class SurvivorEngine {
     const item = this.lootTray[tIdx];
     if (item.kind !== 'weapon') return false;
 
-    // If target slot already holds the same weapon (<5 stars), merge it automatically!
     if (slotIndex !== undefined) {
       const existing = this.deck[slotIndex];
       const baseRec = existing
@@ -434,9 +532,13 @@ export class SurvivorEngine {
     this.deck[target] = this.createEquippedWeapon(item.weaponId);
 
     if (displaced) {
-      // Return displaced weapon + its cores to tray (or auto-salvage if overflow)
       for (const c of displaced.cores) {
-        this.pushToTrayOrSalvage({ uid: this.nextUid('tray'), kind: 'core', coreId: c, rarity: 'rare' });
+        this.pushToTrayOrSalvage({
+          uid: this.nextUid('tray'),
+          kind: 'core',
+          coreId: c,
+          rarity: 'rare',
+        });
       }
       this.pushToTrayOrSalvage({
         uid: this.nextUid('tray'),
@@ -513,16 +615,22 @@ export class SurvivorEngine {
     return true;
   }
 
-  /** One-tap convert all items currently in lootTray into permanent run ATK% & HP heal! */
+  public getConvertAtkPerItem(): number {
+    const greedMult = this.relics.has('greed_crown') ? 1.5 : 1.0;
+    const nodeMult = 1 + this.nodeLv('convert_boost') * 0.35;
+    return 0.04 * greedMult * nodeMult;
+  }
+
   public salvageAllTray(): number {
     if (this.lootTray.length === 0) return 0;
     const count = this.lootTray.length;
     this.lootTray = [];
 
-    const greedMult = this.relics.has('greed_crown') ? 1.5 : 1.0;
-    const atkGain = count * 0.04 * greedMult;
+    const atkGain = count * this.getConvertAtkPerItem();
     this.forgeAtkBonus += atkGain;
-    const heal = Math.round(this.maxHp * Math.min(0.5, count * 0.05));
+    const heal = Math.round(
+      this.maxHp * Math.min(0.55, count * (0.05 + this.nodeLv('convert_boost') * 0.015))
+    );
     this.hp = Math.min(this.maxHp, this.hp + heal);
 
     this.addPopup(
@@ -542,8 +650,7 @@ export class SurvivorEngine {
     if (idx === -1) return false;
     this.lootTray.splice(idx, 1);
 
-    const greedMult = this.relics.has('greed_crown') ? 1.5 : 1.0;
-    const atkGain = 0.04 * greedMult;
+    const atkGain = this.getConvertAtkPerItem();
     this.forgeAtkBonus += atkGain;
     this.hp = Math.min(this.maxHp, this.hp + Math.round(this.maxHp * 0.05));
 
@@ -562,10 +669,16 @@ export class SurvivorEngine {
     if (this.lootTray.length < MAX_TRAY) {
       this.lootTray.push(item);
     } else {
-      const greedMult = this.relics.has('greed_crown') ? 1.5 : 1.0;
-      this.forgeAtkBonus += 0.04 * greedMult;
+      const atkGain = this.getConvertAtkPerItem();
+      this.forgeAtkBonus += atkGain;
       this.hp = Math.min(this.maxHp, this.hp + 4);
-      this.addPopup(this.playerX, this.playerY - 26, '自動魔力+4%ATK', '#fde047', 0.85);
+      this.addPopup(
+        this.playerX,
+        this.playerY - 26,
+        `自動魔力+${Math.round(atkGain * 100)}%ATK`,
+        '#fde047',
+        0.85
+      );
     }
   }
 
@@ -585,9 +698,7 @@ export class SurvivorEngine {
       const len = Math.hypot(dx, dy);
       return { x: dx / len, y: dy / len };
     }
-    if (this.joystickVector) {
-      return this.joystickVector;
-    }
+    if (this.joystickVector) return this.joystickVector;
     return null;
   }
 
@@ -595,7 +706,6 @@ export class SurvivorEngine {
     let vx = 0;
     let vy = 0;
 
-    // 1. Strong repulsion from close enemies & enemy bullets
     let nearestEnemyDist = Infinity;
     let nearestEnemy: ArenaEnemy | null = null;
 
@@ -610,7 +720,8 @@ export class SurvivorEngine {
 
       const dangerRadius = e.aiState !== 'chase' ? 230 : e.isBoss ? 200 : 145;
       if (dist < dangerRadius) {
-        const weight = Math.pow((dangerRadius - dist) / dangerRadius, 1.5) * (e.isBoss ? 4.2 : 2.6);
+        const weight =
+          Math.pow((dangerRadius - dist) / dangerRadius, 1.5) * (e.isBoss ? 4.2 : 2.6);
         vx += (dx / dist) * weight;
         vy += (dy / dist) * weight;
       }
@@ -627,7 +738,6 @@ export class SurvivorEngine {
       }
     }
 
-    // 2. Strong attraction toward dropped GroundLoot when safe enough!
     if (this.groundLoots.length > 0 && nearestEnemyDist > 85) {
       let bestLoot: GroundLoot | null = null;
       let bestScore = -Infinity;
@@ -649,25 +759,24 @@ export class SurvivorEngine {
         vy += (dy / d) * 1.9;
       }
     } else if (nearestEnemy && nearestEnemyDist > 230) {
-      // Gently approach distant enemies so weapons stay in optimal firing range
       const dx = nearestEnemy.x - this.playerX;
       const dy = nearestEnemy.y - this.playerY;
       const d = Math.hypot(dx, dy) || 1;
       vx += (dx / d) * 0.9;
       vy += (dy / d) * 0.9;
     } else {
-      // Smooth strafing orbit so the knight keeps weaving dynamically
       this.aiWanderAngle += dt * 1.1;
       vx += Math.cos(this.aiWanderAngle) * 0.55;
       vy += Math.sin(this.aiWanderAngle) * 0.55;
     }
 
-    // 3. Soft wall repulsion so AI never corners itself
     const margin = 160;
     if (this.playerX < margin) vx += ((margin - this.playerX) / margin) * 2.5;
-    if (this.playerX > ARENA_W - margin) vx -= ((this.playerX - (ARENA_W - margin)) / margin) * 2.5;
+    if (this.playerX > ARENA_W - margin)
+      vx -= ((this.playerX - (ARENA_W - margin)) / margin) * 2.5;
     if (this.playerY < margin) vy += ((margin - this.playerY) / margin) * 2.5;
-    if (this.playerY > ARENA_H - margin) vy -= ((this.playerY - (ARENA_H - margin)) / margin) * 2.5;
+    if (this.playerY > ARENA_H - margin)
+      vy -= ((this.playerY - (ARENA_H - margin)) / margin) * 2.5;
 
     const len = Math.hypot(vx, vy);
     if (len < 0.08) return { x: 0, y: 0 };
@@ -701,7 +810,12 @@ export class SurvivorEngine {
       if (this.banner.timer <= 0) this.banner = null;
     }
 
-    // Floor clear transition -> warp to next Floor!
+    // Passive HP Regen from regen_shield node
+    const regenLv = this.nodeLv('regen_shield');
+    if (regenLv > 0 && this.hp < this.maxHp) {
+      this.hp = Math.min(this.maxHp, this.hp + regenLv * 1.6 * dt);
+    }
+
     if (this.floorClearTransitionTimer > 0) {
       this.floorClearTransitionTimer -= dt;
       if (this.floorClearTransitionTimer <= 0) {
@@ -709,18 +823,16 @@ export class SurvivorEngine {
       }
     }
 
-    // Movement (Manual overrides Auto-Pilot seamlessly!)
     const manual = this.getManualVector();
-    const mv = manual ?? (this.autoMoveEnabled ? this.computeAutoPilotVector(dt) : { x: 0, y: 0 });
+    const mv =
+      manual ?? (this.autoMoveEnabled ? this.computeAutoPilotVector(dt) : { x: 0, y: 0 });
     const effMoveSpeed = this.moveSpeed * (this.relics.has('wind_boots') ? 1.28 : 1.0);
 
     if (mv.x !== 0 || mv.y !== 0) {
       this.playerX += mv.x * effMoveSpeed * dt;
       this.playerY += mv.y * effMoveSpeed * dt;
       this.facingAngle = Math.atan2(mv.y, mv.x);
-      if (Math.abs(mv.x) > 0.08) {
-        this.facingLeft = mv.x < 0;
-      }
+      if (Math.abs(mv.x) > 0.08) this.facingLeft = mv.x < 0;
       this.isMoving = true;
     } else {
       this.isMoving = false;
@@ -729,7 +841,6 @@ export class SurvivorEngine {
     this.playerX = Math.max(36, Math.min(ARENA_W - 36, this.playerX));
     this.playerY = Math.max(36, Math.min(ARENA_H - 36, this.playerY));
 
-    // Weapon Cooldowns & Continuous Orbitals
     let cdRate = 1.0;
     if (this.relics.has('berserk_torc')) {
       cdRate += this.hp <= this.maxHp * 0.5 ? 0.55 : 0.22;
@@ -752,7 +863,6 @@ export class SurvivorEngine {
       }
     }
 
-    // Status DoT ticks
     this.statusTickTimer += dt;
     if (this.statusTickTimer >= 0.75) {
       this.statusTickTimer -= 0.75;
@@ -772,17 +882,23 @@ export class SurvivorEngine {
     this.floorTargetKills = 16 + this.floor * 5;
     this.floorBossSpawned = false;
 
-    const vitLv = this.meta.upgrades.vitality ?? 0;
-    const heal = Math.round(this.maxHp * 0.22 + vitLv * 6);
+    const vitLv = this.nodeLv('vit_1');
+    const heal = Math.round(this.maxHp * 0.22 + vitLv * 8);
     this.hp = Math.min(this.maxHp, this.hp + heal);
 
-    // Check Floor Record Breaks!
+    const regenLv = this.nodeLv('regen_shield');
+    if (regenLv > 0) {
+      this.shield = Math.min(this.maxHp, this.shield + regenLv * 25);
+    }
+
+    const biome = FLOOR_BIOMES[(this.floor - 1) % FLOOR_BIOMES.length];
+
     let brokeRecord = false;
     if (!this.passedLastRecord && this.floor > this.prevLastFloor) {
       this.passedLastRecord = true;
       this.recordBonusShards += 5;
       this.showBanner(
-        `🎉 前回到達階層 (FLOOR ${this.prevLastFloor}) 突破!! +5💎`,
+        `🎉 前回記録 (FLOOR ${this.prevLastFloor}) 突破!! +5💎`,
         '#38bdf8'
       );
       brokeRecord = true;
@@ -791,7 +907,7 @@ export class SurvivorEngine {
       this.passedBestRecord = true;
       this.recordBonusShards += 8;
       this.showBanner(
-        `👑 自己最高記録更新!! FLOOR ${this.floor} 突入!! +8💎`,
+        `👑 自己最高記録更新!! FLOOR ${this.floor} — ${biome.name} +8💎`,
         '#facc15'
       );
       brokeRecord = true;
@@ -799,7 +915,7 @@ export class SurvivorEngine {
     if (brokeRecord) {
       sfx.playRecordBreak();
     } else {
-      this.showBanner(`⚡ FLOOR ${this.floor} 突入！`, '#34d399');
+      this.showBanner(`⚡ FLOOR ${this.floor} — ${biome.name}`, biome.border);
       sfx.playLevelUp();
     }
 
@@ -807,7 +923,7 @@ export class SurvivorEngine {
   }
 
   // ==========================================
-  // HYPER-INFLATION WEAPON & CHAIN EXECUTION
+  // WEAPON FIRING & CHAIN TRIGGERS
   // ==========================================
 
   public getOrbitalPositions(
@@ -872,7 +988,8 @@ export class SurvivorEngine {
   private computeWeaponDamage(w: EquippedWeapon): number {
     const def = WEAPONS[w.weaponId];
     const starMult = Math.pow(1.45, w.stars - 1);
-    const sanctAtk = 1 + (this.meta.upgrades.attack_power ?? 0) * 0.15;
+    const nodeAtk = 1 + this.nodeLv('atk_1') * 0.14;
+    const evoBoost = def.isEvolved ? 1 + this.nodeLv('evo_mastery') * 0.25 : 1.0;
     const giantBoost = 1 + w.cores.filter((c) => c === 'core_giant').length * 0.25;
     const vampBoost = 1 + w.cores.filter((c) => c === 'core_vamp').length * 0.2;
     const barrierBoost = 1 + w.cores.filter((c) => c === 'core_barrier').length * 0.25;
@@ -889,7 +1006,8 @@ export class SurvivorEngine {
     const raw =
       def.baseDamage *
       starMult *
-      sanctAtk *
+      nodeAtk *
+      evoBoost *
       giantBoost *
       vampBoost *
       barrierBoost *
@@ -909,49 +1027,43 @@ export class SurvivorEngine {
     this.attackAnim = 1.0;
 
     const dmg = this.computeWeaponDamage(w);
-    w.nextDmgMult = 1.0; // consume neighbor buff
+    w.nextDmgMult = 1.0;
 
     const right = slotIndex < this.deck.length - 1 ? this.deck[slotIndex + 1] : null;
     const left = slotIndex > 0 ? this.deck[slotIndex - 1] : null;
+    const chainAmp = 1 + this.nodeLv('chain_amp') * 0.35;
 
     if (!isBonusChain) {
       this.totalWeaponFires += 1;
 
-      // Perpetual Gear relic: every 6 fires accelerates all weapons!
       if (this.relics.has('perpetual_gear') && this.totalWeaponFires % 6 === 0) {
         for (const item of this.deck) {
-          if (item) item.cdRemaining = Math.max(0, item.cdRemaining - 0.35);
+          if (item) item.cdRemaining = Math.max(0, item.cdRemaining - 0.35 * chainAmp);
         }
       }
 
-      // Neighbor Synergy 1: Sword / Laevateinn / Blood Blade buffs right neighbor damage!
       if (right) {
         if (w.weaponId === 'iron_sword' || w.weaponId === 'blood_blade') {
-          right.nextDmgMult = Math.max(right.nextDmgMult, 1.32);
+          right.nextDmgMult = Math.max(right.nextDmgMult, 1 + 0.32 * chainAmp);
           w.chainLinkTimer = 0.45;
         } else if (w.weaponId === 'evo_laevateinn' || w.weaponId === 'evo_blood_scythe') {
-          right.nextDmgMult = Math.max(right.nextDmgMult, 1.55);
+          right.nextDmgMult = Math.max(right.nextDmgMult, 1 + 0.55 * chainAmp);
           w.chainLinkTimer = 0.45;
         }
       }
 
-      // Neighbor Synergy 2: Bow / Astra accelerates left neighbor!
       if (left && (w.weaponId === 'hunter_bow' || w.weaponId === 'evo_astra')) {
-        left.cdRemaining = Math.max(
-          0,
-          left.cdRemaining - (w.weaponId === 'evo_astra' ? 0.35 : 0.2)
-        );
+        const reduce = (w.weaponId === 'evo_astra' ? 0.35 : 0.2) * chainAmp;
+        left.cdRemaining = Math.max(0, left.cdRemaining - reduce);
         left.chainLinkTimer = 0.45;
       }
 
-      // Neighbor Synergy 3: Haste core accelerates right neighbor!
       const hasteCount = w.cores.filter((c) => c === 'core_haste').length;
       if (hasteCount > 0 && right) {
-        right.cdRemaining = Math.max(0, right.cdRemaining - 0.28 * hasteCount);
+        right.cdRemaining = Math.max(0, right.cdRemaining - 0.28 * hasteCount * chainAmp);
         w.chainLinkTimer = 0.45;
       }
 
-      // Neighbor Synergy 4: Left neighbor Venom Dagger / Reaper Fang fires free follow-up!
       if (
         left &&
         (left.weaponId === 'venom_dagger' || left.weaponId === 'evo_reaper_fang')
@@ -960,7 +1072,6 @@ export class SurvivorEngine {
         this.fireWeapon(slotIndex - 1, true);
       }
 
-      // Deck-wide Chain Core: Arcane Tome & Meteor Staff trigger every 3 weapon fires!
       if (this.totalWeaponFires % 3 === 0) {
         for (let j = 0; j < this.deck.length; j++) {
           const other = this.deck[j];
@@ -1124,7 +1235,6 @@ export class SurvivorEngine {
       case 'evo_aegis': {
         const gain = w.weaponId === 'evo_aegis' ? 38 : 18;
         this.shield = Math.min(this.maxHp, this.shield + gain);
-        // Accelerate all weapons on shield pulse!
         const accelFactor = w.weaponId === 'evo_aegis' ? 0.65 : 0.8;
         for (const item of this.deck) {
           if (item && item !== w) item.cdRemaining *= accelFactor;
@@ -1442,17 +1552,34 @@ export class SurvivorEngine {
   }
 
   // ==========================================
-  // FLOOR SPAWNER, BOSSES & HACK-N-SLASH LOOT
+  // 14-MONSTER FLOOR SPAWNER & DROP DECK LOOT
   // ==========================================
+
+  private getFloorMonsterPool(): EnemyArchetype[] {
+    const idx = (this.floor - 1) % 5;
+    if (this.floor === 1) return ['slime', 'bat', 'snake', 'goblin'];
+    if (idx === 1) return ['dino', 'goblin', 'mushroom', 'slime_venom'];
+    if (idx === 2) return ['pyromancer', 'knight', 'bat', 'mushroom', 'slime_venom'];
+    if (idx === 3) return ['knight', 'dino', 'snake', 'goblin', 'pyromancer'];
+    return ['slime_venom', 'bat', 'snake', 'mushroom', 'dino', 'pyromancer', 'knight'];
+  }
+
+  private getFloorBossArchetype(): EnemyArchetype {
+    const bossRotation: EnemyArchetype[] = [
+      'elite_ogre',
+      'boss_dragon',
+      'boss_titan',
+      'boss_gold_dragon',
+    ];
+    return bossRotation[(this.floor - 1) % bossRotation.length];
+  }
 
   private updateSpawner(dt: number): void {
     if (this.floorClearTransitionTimer > 0) return;
 
     if (!this.floorBossSpawned && this.floorKills >= this.floorTargetKills) {
       this.floorBossSpawned = true;
-      const bossArch: EnemyArchetype =
-        this.floor % 2 === 0 ? 'boss_dragon' : 'elite_ogre';
-      const boss = this.spawnEnemy(bossArch);
+      const boss = this.spawnEnemy(this.getFloorBossArchetype());
       boss.isBoss = true;
       this.showBanner(`👑 FLOOR ${this.floor} BOSS『${boss.name}』出現!!`, '#fb7185');
       this.shakeTimer = 0.3;
@@ -1461,18 +1588,22 @@ export class SurvivorEngine {
     }
 
     this.spawnTimer -= dt;
-    const cap = this.floorBossSpawned ? 22 : Math.min(120, 34 + this.floor * 10);
+    const cap = this.floorBossSpawned ? 22 : Math.min(125, 34 + this.floor * 10);
 
     if (this.spawnTimer <= 0 && this.enemies.length < cap) {
       this.spawnTimer = Math.max(0.22, 0.78 - this.floor * 0.05);
       const batch = Math.min(7, 3 + Math.floor(this.floor * 0.6));
+      const pool = this.getFloorMonsterPool();
+
+      // Rare Golden Mimic spawn!
+      const mimicChance = 0.03 + this.nodeLv('mimic_hunter') * 0.035;
+      if (this.rng() < mimicChance && !this.enemies.some((e) => e.archetype === 'mimic')) {
+        this.spawnEnemy('mimic');
+        this.showBanner('💰 黄金ミミック出現！（撃破でレア戦利品2個確定）', '#facc15');
+      }
 
       for (let i = 0; i < batch; i++) {
-        const r = this.rng();
-        let arch: EnemyArchetype = 'slime';
-        if (this.floor >= 3 && r < 0.2) arch = 'knight';
-        else if (this.floor >= 2 && r < 0.4) arch = 'pyromancer';
-        else if (r < 0.68) arch = 'goblin';
+        const arch = pool[Math.floor(this.rng() * pool.length)];
         this.spawnEnemy(arch);
       }
     }
@@ -1480,7 +1611,7 @@ export class SurvivorEngine {
 
   public spawnEnemy(archetype: EnemyArchetype): ArenaEnemy {
     const angle = this.rng() * Math.PI * 2;
-    const dist = 350 + this.rng() * 120;
+    const dist = 340 + this.rng() * 120;
     const x = Math.max(40, Math.min(ARENA_W - 40, this.playerX + Math.cos(angle) * dist));
     const y = Math.max(40, Math.min(ARENA_H - 40, this.playerY + Math.sin(angle) * dist));
 
@@ -1493,39 +1624,90 @@ export class SurvivorEngine {
     let damage = Math.round(8 * dmgScale);
     let isElite = false;
     let isBoss = false;
-    let name = 'スライム';
+    let name = 'ブルースライム';
 
     switch (archetype) {
       case 'slime':
         break;
+      case 'slime_venom':
+        name = '劇毒スライム';
+        radius = 17;
+        hp = 34 * hpScale;
+        speed = 92 + Math.min(55, this.floor * 4);
+        damage = Math.round(10 * dmgScale);
+        break;
+      case 'bat':
+        name = '洞窟コウモリ';
+        radius = 15;
+        hp = 20 * hpScale;
+        speed = 118 + Math.min(55, this.floor * 4);
+        damage = Math.round(8 * dmgScale);
+        break;
+      case 'snake':
+        name = '紅牙バイパー';
+        radius = 16;
+        hp = 28 * hpScale;
+        speed = 104 + Math.min(55, this.floor * 4);
+        damage = Math.round(10 * dmgScale);
+        break;
       case 'goblin':
         name = '荒牙ボア';
         radius = 18;
-        hp = 38 * hpScale;
-        speed = 98 + Math.min(55, this.floor * 4);
-        damage = Math.round(10 * dmgScale);
+        hp = 40 * hpScale;
+        speed = 96 + Math.min(55, this.floor * 4);
+        damage = Math.round(11 * dmgScale);
         break;
-      case 'knight':
-        name = '竜人重装兵';
-        radius = 21;
-        hp = 78 * hpScale;
-        speed = 70 + Math.min(40, this.floor * 3);
-        damage = Math.round(13 * dmgScale);
+      case 'mushroom':
+        name = '胞子キノコ';
+        radius = 18;
+        hp = 46 * hpScale;
+        speed = 72 + this.floor * 2;
+        damage = Math.round(11 * dmgScale);
+        break;
+      case 'dino':
+        name = '溶岩トカゲ';
+        radius = 18;
+        hp = 48 * hpScale;
+        speed = 98 + Math.min(55, this.floor * 4);
+        damage = Math.round(12 * dmgScale);
         break;
       case 'pyromancer':
         name = '呪炎レイス';
         radius = 16;
-        hp = 34 * hpScale;
+        hp = 36 * hpScale;
         speed = 78 + this.floor * 2;
-        damage = Math.round(10 * dmgScale);
+        damage = Math.round(11 * dmgScale);
+        break;
+      case 'knight':
+        name = '竜人重装兵';
+        radius = 21;
+        hp = 82 * hpScale;
+        speed = 70 + Math.min(40, this.floor * 3);
+        damage = Math.round(14 * dmgScale);
+        break;
+      case 'mimic':
+        name = '黄金ミミック';
+        radius = 22;
+        hp = 140 * hpScale;
+        speed = 110;
+        damage = Math.round(13 * dmgScale);
+        isElite = true;
         break;
       case 'elite_ogre':
         name = '雷槌の巨神兵';
         radius = 30;
-        hp = 340 * hpScale;
+        hp = 350 * hpScale;
         speed = 90;
         damage = Math.round(18 * dmgScale);
         isElite = true;
+        break;
+      case 'boss_titan':
+        name = '紫電の黄金巨神';
+        radius = 34;
+        hp = 540 * hpScale;
+        speed = 94;
+        damage = Math.round(21 * dmgScale);
+        isBoss = true;
         break;
       case 'boss_dragon':
         name = '紅蓮の深淵竜王';
@@ -1533,6 +1715,14 @@ export class SurvivorEngine {
         hp = 680 * hpScale;
         speed = 96;
         damage = Math.round(22 * dmgScale);
+        isBoss = true;
+        break;
+      case 'boss_gold_dragon':
+        name = '黄金の古竜王';
+        radius = 40;
+        hp = 820 * hpScale;
+        speed = 100;
+        damage = Math.round(25 * dmgScale);
         isBoss = true;
         break;
     }
@@ -1555,7 +1745,7 @@ export class SurvivorEngine {
       hitFlash: 0,
       attackAnim: 0,
       facingLeft: x > this.playerX,
-      aiTimer: 1.8 + this.rng() * 1.4,
+      aiTimer: 1.7 + this.rng() * 1.4,
       aiState: 'chase',
       dashDirX: 0,
       dashDirY: 0,
@@ -1580,21 +1770,29 @@ export class SurvivorEngine {
 
       if (Math.abs(dx) > 4) e.facingLeft = dx < 0;
 
-      if (e.archetype === 'goblin' || e.isBoss) {
+      const isCharger =
+        e.archetype === 'goblin' ||
+        e.archetype === 'dino' ||
+        e.archetype === 'snake' ||
+        e.isBoss;
+      const isShooter =
+        e.archetype === 'pyromancer' || e.archetype === 'mushroom';
+
+      if (isCharger) {
         e.aiTimer -= dt;
         if (e.aiState === 'chase') {
           e.x += nx * e.speed * dt;
           e.y += ny * e.speed * dt;
           if (e.aiTimer <= 0 && dist < 290) {
             e.aiState = 'windup';
-            e.aiTimer = 0.5;
+            e.aiTimer = 0.48;
             e.dashDirX = nx;
             e.dashDirY = ny;
           }
         } else if (e.aiState === 'windup') {
           if (e.aiTimer <= 0) {
             e.aiState = 'dash';
-            e.aiTimer = 0.36;
+            e.aiTimer = 0.35;
             e.attackAnim = 1.0;
           }
         } else {
@@ -1605,15 +1803,16 @@ export class SurvivorEngine {
             e.aiTimer = 2.4;
           }
         }
-      } else if (e.archetype === 'pyromancer') {
-        if (dist > 240) {
+      } else if (isShooter) {
+        if (dist > 235) {
           e.x += nx * e.speed * dt;
           e.y += ny * e.speed * dt;
         }
         e.aiTimer -= dt;
         if (e.aiTimer <= 0 && dist < 360) {
-          e.aiTimer = 2.6;
+          e.aiTimer = e.archetype === 'mushroom' ? 2.9 : 2.5;
           e.attackAnim = 1.0;
+          const orbColor = e.archetype === 'mushroom' ? '#c084fc' : '#fb7185';
           this.spawnProj({
             style: 'enemy_orb',
             x: e.x,
@@ -1628,7 +1827,7 @@ export class SurvivorEngine {
             homing: 0,
             returning: false,
             life: 2.6,
-            color: '#fb7185',
+            color: orbColor,
             fromEnemy: true,
             ignite: 0,
             venom: 0,
@@ -1718,7 +1917,6 @@ export class SurvivorEngine {
       this.chaliceBonus += 0.03;
     }
 
-    // Venom chain death-nova!
     if (enemy.poison > 0) {
       const alchScale = this.relics.has('alchemist_vial') ? 1.35 : 1.0;
       const novaR = 96 * alchScale;
@@ -1739,27 +1937,32 @@ export class SurvivorEngine {
       }
     }
 
-    // Hack-and-Slash Loot Fountain!
+    // Boss loot fountain!
     if (enemy.isBoss) {
       this.bossesKilled += 1;
-      // Clear remaining minor mobs & explode 4 shiny drops!
       this.enemies = [];
       this.projectiles = this.projectiles.filter((p) => !p.fromEnemy);
-      for (let k = 0; k < 4; k++) {
-        this.spawnLootDrop(enemy.x, enemy.y, k === 0);
+      const bossDrops = 4 + this.nodeLv('boss_bounty') * 2;
+      for (let k = 0; k < bossDrops; k++) {
+        this.spawnLootDrop(enemy.x, enemy.y, k <= this.nodeLv('boss_bounty'));
       }
       this.floorClearTransitionTimer = 1.25;
-      this.showBanner(`✨ FLOOR ${this.floor} CLEAR!! 戦利品ボーナス!`, '#fde047');
+      this.showBanner(`✨ FLOOR ${this.floor} CLEAR!! 戦利品噴水!`, '#fde047');
       sfx.playEvolution();
       this.onStateChange?.();
       return;
     }
 
+    // Golden Mimic drops 2 guaranteed high-tier items!
+    if (enemy.archetype === 'mimic') {
+      this.spawnLootDrop(enemy.x, enemy.y, true);
+      this.spawnLootDrop(enemy.x, enemy.y, true);
+      return;
+    }
+
     const luckMult =
-      1 +
-      (this.meta.upgrades.loot_fortune ?? 0) * 0.12 +
-      (this.relics.has('greed_crown') ? 0.4 : 0);
-    const dropChance = enemy.isElite ? 1.0 : Math.min(0.62, 0.25 * luckMult);
+      1 + this.nodeLv('loot_rate') * 0.12 + (this.relics.has('greed_crown') ? 0.4 : 0);
+    const dropChance = enemy.isElite ? 1.0 : Math.min(0.66, 0.25 * luckMult);
 
     if (this.rng() < dropChance) {
       this.spawnLootDrop(enemy.x, enemy.y, enemy.isElite);
@@ -1778,12 +1981,22 @@ export class SurvivorEngine {
     }
   }
 
+  /** Drops ONLY weapons & mod cores configured in the player's Drop Deck (+ rare Relics)! */
   public spawnLootDrop(x: number, y: number, highTier = false): void {
-    const unownedRelics = ALL_RELIC_IDS.filter((r) => !this.relics.has(r));
+    const groundRelics = new Set<RelicId>();
+    for (const gl of this.groundLoots) {
+      if (gl.payload.kind === 'relic') groundRelics.add(gl.payload.relicId);
+    }
+    const unownedRelics = ALL_RELIC_IDS.filter(
+      (r) => !this.relics.has(r) && !groundRelics.has(r)
+    );
     const angle = this.rng() * Math.PI * 2;
     const popSpd = 65 + this.rng() * 75;
 
-    if (unownedRelics.length > 0 && (highTier ? this.rng() < 0.55 : this.rng() < 0.06)) {
+    const relicBoost = 1 + this.nodeLv('mimic_hunter') * 0.3;
+    const relicProb = (highTier ? 0.52 : 0.055) * relicBoost;
+
+    if (unownedRelics.length > 0 && this.rng() < relicProb) {
       const relicId = unownedRelics[Math.floor(this.rng() * unownedRelics.length)];
       const rDef = RELICS[relicId];
       this.groundLoots.push({
@@ -1800,8 +2013,11 @@ export class SurvivorEngine {
       return;
     }
 
-    if (this.rng() < 0.54) {
-      const coreId = ALL_CORE_IDS[Math.floor(this.rng() * ALL_CORE_IDS.length)];
+    const deckCores = this.meta.dropDeck.cores;
+    const deckWeapons = this.meta.dropDeck.weapons;
+
+    if (this.rng() < 0.54 && deckCores.length > 0) {
+      const coreId = deckCores[Math.floor(this.rng() * deckCores.length)];
       const cDef = MOD_CORES[coreId];
       const matchesEvo = this.deck.some(
         (w) =>
@@ -1821,8 +2037,8 @@ export class SurvivorEngine {
         label: cDef.name,
         payload: { kind: 'core', coreId },
       });
-    } else {
-      const weaponId = BASE_WEAPON_IDS[Math.floor(this.rng() * BASE_WEAPON_IDS.length)];
+    } else if (deckWeapons.length > 0) {
+      const weaponId = deckWeapons[Math.floor(this.rng() * deckWeapons.length)];
       const wDef = WEAPONS[weaponId];
       const matchesEquipped = this.deck.some((w) => w && w.weaponId === weaponId);
       this.groundLoots.push({
@@ -1881,8 +2097,9 @@ export class SurvivorEngine {
     }
 
     if (p.kind === 'relic') {
+      const isNew = !this.relics.has(p.relicId);
       this.relics.add(p.relicId);
-      if (p.relicId === 'thorn_mail') {
+      if (isNew && p.relicId === 'thorn_mail') {
         this.maxHp += 40;
         this.hp = Math.min(this.maxHp, this.hp + 40);
       }
@@ -1901,7 +2118,6 @@ export class SurvivorEngine {
         rarity: gl.rarity,
       });
     } else {
-      // Auto-equip if there is a completely empty deck slot AND player doesn't already own this weapon!
       const alreadyOwned = this.deck.some((w) => w && w.weaponId === p.weaponId);
       const emptyIdx = this.deck.findIndex((w) => w === null);
       if (!alreadyOwned && emptyIdx !== -1) {
@@ -1950,6 +2166,17 @@ export class SurvivorEngine {
     }
 
     if (this.hp <= 0) {
+      // Phoenix Revive Keystone Node!
+      if (this.phoenixReviveAvailable) {
+        this.phoenixReviveAvailable = false;
+        this.hp = Math.round(this.maxHp * 0.6);
+        this.invulnTimer = 1.6;
+        this.triggerExplosion(this.playerX, this.playerY, 280, 140 * this.floor, '#fde047');
+        this.showBanner('🔥 【不死鳥の誓い】発動!! HP60%で復活!!', '#fde047');
+        sfx.playEvolution();
+        this.onStateChange?.();
+        return;
+      }
       this.finishRun();
     }
   }
@@ -2020,9 +2247,8 @@ export class SurvivorEngine {
             p.chainCount,
             p.vampRatio
           );
-          if (p.pierce > 0) {
-            p.pierce -= 1;
-          } else {
+          if (p.pierce > 0) p.pierce -= 1;
+          else {
             removeProj = true;
             break;
           }
@@ -2082,12 +2308,8 @@ export class SurvivorEngine {
 
     this.meta.soulShards += this.earnedShards;
     this.meta.lastFloor = this.floor;
-    if (this.floor > this.meta.bestFloor) {
-      this.meta.bestFloor = this.floor;
-    }
-    if (this.kills > this.meta.bestKills) {
-      this.meta.bestKills = this.kills;
-    }
+    if (this.floor > this.meta.bestFloor) this.meta.bestFloor = this.floor;
+    if (this.kills > this.meta.bestKills) this.meta.bestKills = this.kills;
     this.meta.totalRuns += 1;
     saveMetaSave(this.meta);
 
