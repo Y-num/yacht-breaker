@@ -34,7 +34,7 @@ describe('Floor Boss Progression, Skill Node Tree & Drop Deck', () => {
 
     engine.update(0.05);
     expect(engine.bossesKilled).toBe(1);
-    expect(engine.groundLoots.length).toBeGreaterThanOrEqual(4);
+    expect(engine.groundLoots.length).toBeGreaterThanOrEqual(3);
 
     // Advance transition timer (1.25s) to warp to Floor 2
     for (let i = 0; i < 35; i++) {
@@ -82,7 +82,7 @@ describe('Floor Boss Progression, Skill Node Tree & Drop Deck', () => {
 
     engine.startRun();
     expect(engine.deck.length).toBe(6);
-    expect(engine.lootTray.length).toBeGreaterThanOrEqual(2);
+    expect(engine.lootTray.length).toBeGreaterThanOrEqual(1);
   });
 
   it('strictly filters weapon and mod core drops to the configured Drop Deck', () => {
@@ -99,8 +99,43 @@ describe('Floor Boss Progression, Skill Node Tree & Drop Deck', () => {
     expect(activeEvos).toEqual(['evo_laevateinn', 'evo_meteor_staff']);
 
     engine.startRun();
+    // Starts lean with 1 starter weapon so growth leaps are clearly felt!
     expect(engine.deck[0]?.weaponId).toBe('iron_sword');
-    expect(engine.deck[1]?.weaponId).toBe('fire_staff');
+    expect(engine.deck[1]).toBeNull();
+    expect(engine.lootTray.length).toBe(0);
+
+    // ★1 fires 1 clean slash; ★2 merge fires immediately with 2 slashes; Ignite core tints orange!
+    engine.enemies = [];
+    engine.projectiles = [];
+    engine.deck[0]!.cdRemaining = 0.01;
+    engine.update(0.02);
+    expect(engine.projectiles.length).toBe(1);
+
+    engine.projectiles = [];
+    engine.lootTray.push({
+      uid: 'dup_sword',
+      kind: 'weapon',
+      weaponId: 'iron_sword',
+      rarity: 'common',
+    });
+    expect(engine.starMergeSlot(0)).toBe(true);
+    expect(engine.deck[0]!.stars).toBe(2);
+    expect(engine.deck[0]!.cdRemaining).toBeLessThanOrEqual(0.05);
+    engine.update(0.05);
+    expect(engine.projectiles.length).toBe(2);
+
+    engine.projectiles = [];
+    engine.lootTray.push({
+      uid: 'ignite_core',
+      kind: 'core',
+      coreId: 'core_ignite',
+      rarity: 'rare',
+    });
+    expect(engine.socketCoreFromTray('ignite_core', 0)).toBe(true);
+    expect(engine.deck[0]!.cdRemaining).toBeLessThanOrEqual(0.05);
+    engine.update(0.05);
+    expect(engine.projectiles.length).toBe(2);
+    expect(engine.projectiles[0].color).toBe('#fb923c');
 
     engine.groundLoots = [];
     for (let i = 0; i < 60; i++) {

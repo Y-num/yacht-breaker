@@ -638,7 +638,7 @@ export class ArenaRenderer {
     ctx.font = '800 11px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#fef08a';
-    ctx.fillText(`👑 ${boss.name}  ${Math.max(0, boss.hp)}/${boss.maxHp}`, vw / 2, y - 7);
+    ctx.fillText(`👑 ${Math.max(0, boss.hp)} / ${boss.maxHp}`, vw / 2, y - 7);
     ctx.restore();
   }
 

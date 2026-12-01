@@ -4,7 +4,6 @@ import {
   BASE_WEAPON_IDS,
   DROP_DECK_PRESETS,
   EVOLUTION_RECIPES,
-  FLOOR_BIOMES,
   MOD_CORES,
   RELICS,
   SKILL_NODE_MAP,
@@ -16,8 +15,6 @@ import type { ArenaRenderer } from '../game/renderer';
 import {
   MAX_DECK_CORES,
   MAX_DECK_WEAPONS,
-  MIN_DECK_CORES,
-  MIN_DECK_WEAPONS,
   getSkillNodeCost,
   isCoreUnlocked,
   isNodeReachable,
@@ -33,69 +30,69 @@ type DockSelection =
 type SanctuaryTab = 'tree' | 'deck';
 type TreeBranchTab = 'offense' | 'loot' | 'chain' | 'defense';
 
-const BRANCH_TABS: Array<{ id: TreeBranchTab; icon: string; label: string; color: string }> = [
-  { id: 'offense', icon: '⚔️', label: '攻撃', color: '#fb923c' },
-  { id: 'loot', icon: '💎', label: '財宝', color: '#facc15' },
-  { id: 'chain', icon: '⚡', label: '速度', color: '#38bdf8' },
-  { id: 'defense', icon: '🛡️', label: '耐久', color: '#34d399' },
+const BRANCH_TABS: Array<{ id: TreeBranchTab; icon: string; color: string }> = [
+  { id: 'offense', icon: '⚔️', color: '#fb923c' },
+  { id: 'loot', icon: '💎', color: '#facc15' },
+  { id: 'chain', icon: '⚡', color: '#38bdf8' },
+  { id: 'defense', icon: '🛡️', color: '#34d399' },
 ];
 
-/** Clean spacious per-branch coordinates (percent inside SVG 100x100) */
 const BRANCH_NODE_POS: Partial<Record<SkillNodeId, { x: number; y: number }>> = {
   // Offense (5)
-  atk_1: { x: 50, y: 17 },
+  atk_1: { x: 50, y: 18 },
   unlock_blood: { x: 24, y: 50 },
-  deck_slot_5: { x: 72, y: 50 },
+  deck_slot_5: { x: 74, y: 50 },
   evo_mastery: { x: 46, y: 82 },
   deck_slot_6: { x: 78, y: 82 },
   // Loot (5)
-  loot_rate: { x: 50, y: 17 },
+  loot_rate: { x: 50, y: 18 },
   starter_pack: { x: 20, y: 50 },
   mimic_hunter: { x: 50, y: 50 },
   convert_boost: { x: 80, y: 50 },
   boss_bounty: { x: 50, y: 82 },
   // Chain / Speed (5)
-  haste_1: { x: 50, y: 17 },
+  haste_1: { x: 50, y: 18 },
   unlock_thunder: { x: 20, y: 50 },
   chain_amp: { x: 50, y: 50 },
   unlock_arcane: { x: 80, y: 50 },
   overdrive: { x: 50, y: 82 },
   // Defense (4)
-  vit_1: { x: 50, y: 17 },
+  vit_1: { x: 50, y: 18 },
   unlock_barrier: { x: 26, y: 50 },
   regen_shield: { x: 74, y: 50 },
   phoenix_revive: { x: 50, y: 82 },
 };
 
-const SHORT_NODE_LABELS: Partial<Record<SkillNodeId, string>> = {
-  atk_1: '攻撃力UP',
-  unlock_blood: '血鎌＆吸血',
-  deck_slot_5: '装備5枠',
-  deck_slot_6: '装備6枠',
-  evo_mastery: '神話覚醒',
-  loot_rate: 'ドロップ率',
-  starter_pack: '初期支給',
-  mimic_hunter: '黄金ミミック',
-  convert_boost: '魔力抽出',
-  boss_bounty: '王の財宝',
-  haste_1: '攻撃速度',
-  unlock_thunder: '雷槍＆巨大',
-  chain_amp: '連鎖増幅',
-  unlock_arcane: '連鎖魔導書',
-  overdrive: '疾風迅雷',
-  vit_1: '最大HP',
-  unlock_barrier: '障壁コア',
-  regen_shield: '再生＆聖壁',
-  phoenix_revive: '不死鳥復活',
+/** Pure visual stat glyphs underneath each tree node — zero prose needed! */
+const NODE_VISUAL_TAG: Partial<Record<SkillNodeId, string>> = {
+  atk_1: '⚔️ +14%',
+  unlock_blood: '🩸 🔓',
+  deck_slot_5: '📦 5',
+  deck_slot_6: '📦 6',
+  evo_mastery: '✨ +25%',
+  loot_rate: '🍀 +12%',
+  starter_pack: '🎁 +1',
+  mimic_hunter: '💰 ↑',
+  convert_boost: '🔥 +35%',
+  boss_bounty: '👑 +2',
+  haste_1: '⏩ -6%',
+  unlock_thunder: '⚡ 🔓',
+  chain_amp: '🔗 +35%',
+  unlock_arcane: '📖 🔓',
+  overdrive: '👟 +14%',
+  vit_1: '❤️ +30',
+  unlock_barrier: '🛡️ 🔓',
+  regen_shield: '💚+🛡️',
+  phoenix_revive: '🔥 ❤️',
 };
 
-const SHORT_PRESET_LABELS: Record<string, string> = {
-  fire_storm: '🔥 爆炎',
-  poison_chain: '☠️ 劇毒',
-  balanced: '⚔️ 万能',
+const PRESET_ICONS: Record<string, string> = {
+  fire_storm: '🔥',
+  poison_chain: '☠️',
+  balanced: '⚖️',
 };
 
-function iconImg(src: string, alt: string, size: '' | 'sm' | 'lg' = ''): string {
+function iconImg(src: string, alt: string, size: '' | 'sm' | 'md' | 'lg' = ''): string {
   const cls = size ? `pixel-icon ${size}` : 'pixel-icon';
   return `<img class="${cls}" src="${src}" alt="${alt}" />`;
 }
@@ -106,7 +103,6 @@ export class GameAppUI {
   private sanctuaryTab: SanctuaryTab = 'tree';
   private activeBranch: TreeBranchTab = 'offense';
   private selectedNodeId: SkillNodeId = 'atk_1';
-  private deckInfoLine = '武器2〜5種・コア2〜5種を選択（武器の先頭2つが初期装備）';
 
   private shellEl: HTMLElement;
   private stageHudEl: HTMLElement;
@@ -115,7 +111,7 @@ export class GameAppUI {
 
   // Cached 60fps DOM nodes
   private floorProgFillEl: HTMLElement | null = null;
-  private floorStatusEl: HTMLElement | null = null;
+  private floorBossIconEl: HTMLElement | null = null;
   private cdFillEls: Array<HTMLElement | null> = [];
   private deckCardEls: Array<HTMLElement | null> = [];
 
@@ -200,17 +196,19 @@ export class GameAppUI {
   public tickFrame(): void {
     if (this.engine.phase !== 'combat') return;
 
-    if (this.floorProgFillEl && this.floorStatusEl) {
+    if (this.floorProgFillEl && this.floorBossIconEl) {
       if (this.engine.floorBossSpawned) {
         this.floorProgFillEl.style.width = '100%';
-        this.floorStatusEl.textContent = 'BOSS';
+        this.floorBossIconEl.textContent = '👑';
+        this.floorBossIconEl.classList.add('boss-live');
       } else {
         const pct = Math.min(
           100,
           (this.engine.floorKills / this.engine.floorTargetKills) * 100
         );
         this.floorProgFillEl.style.width = `${pct}%`;
-        this.floorStatusEl.textContent = `残${Math.max(0, this.engine.floorTargetKills - this.engine.floorKills)}`;
+        this.floorBossIconEl.textContent = '💀';
+        this.floorBossIconEl.classList.remove('boss-live');
       }
     }
 
@@ -262,41 +260,34 @@ export class GameAppUI {
   }
 
   // ==========================================
-  // CLEAN MINIMAL BATTLE HUD
+  // ZERO-TEXT VISUAL BATTLE HUD
   // ==========================================
 
   private renderStageHud(): void {
-    const biome = FLOOR_BIOMES[(this.engine.floor - 1) % FLOOR_BIOMES.length];
-    const bestFloor = Math.max(this.engine.prevBestFloor, this.engine.floor);
-
     this.stageHudEl.innerHTML = `
       <div class="stage-top-bar">
-        <div class="hud-glass">
-          <div class="floor-row">
-            <span class="floor-num">F-${this.engine.floor}</span>
-            <span class="floor-biome">${biome.name}</span>
-            <span id="floor-status-text" class="floor-rem">残${this.engine.floorTargetKills}</span>
-          </div>
+        <div class="hud-glass floor-pill">
+          <span class="floor-num">F${this.engine.floor}</span>
           <div class="floor-bar-track">
             <div id="floor-prog-fill" class="floor-bar-fill"></div>
           </div>
-          <div class="record-mini">👑最高 F-${bestFloor}</div>
+          <span id="floor-boss-icon" class="floor-boss-icon">💀</span>
         </div>
 
         <div class="stage-btns">
-          <button id="btn-auto-ai" class="mini-btn ${this.engine.autoMoveEnabled ? 'on' : ''}" title="オート移動">
-            🤖${this.engine.autoMoveEnabled ? 'ON' : 'OFF'}
+          <button id="btn-auto-ai" class="mini-btn ${this.engine.autoMoveEnabled ? 'on' : ''}" aria-label="Auto Move">
+            🤖
           </button>
-          <button id="btn-spd" class="mini-btn ${this.engine.speedMult === 2 ? 'on' : ''}" title="倍速">
+          <button id="btn-spd" class="mini-btn ${this.engine.speedMult === 2 ? 'on' : ''}" aria-label="Speed">
             ${this.engine.speedMult}x
           </button>
-          <button id="btn-pause" class="mini-btn" title="メニュー">⏸</button>
+          <button id="btn-pause" class="mini-btn" aria-label="Pause">⏸</button>
         </div>
       </div>
     `;
 
     this.floorProgFillEl = this.stageHudEl.querySelector('#floor-prog-fill');
-    this.floorStatusEl = this.stageHudEl.querySelector('#floor-status-text');
+    this.floorBossIconEl = this.stageHudEl.querySelector('#floor-boss-icon');
 
     this.stageHudEl.querySelector('#btn-auto-ai')?.addEventListener('click', () => {
       this.engine.toggleAutoMove();
@@ -310,7 +301,7 @@ export class GameAppUI {
   }
 
   // ==========================================
-  // CLEAN BOTTOM CRAFT DOCK
+  // ICON-FIRST BOTTOM CRAFT DOCK
   // ==========================================
 
   private renderCraftDock(): void {
@@ -325,7 +316,7 @@ export class GameAppUI {
         : Array.from(this.engine.relics)
             .map((rId) => {
               const r = RELICS[rId];
-              return `<span title="${r.name}: ${r.desc}">${iconImg(r.sprite, r.name, 'sm')}</span>`;
+              return `<span title="${r.name}">${iconImg(r.sprite, r.name, 'sm')}</span>`;
             })
             .join('');
 
@@ -344,16 +335,14 @@ export class GameAppUI {
       .map((w, idx) => {
         const isDeckSelected =
           this.selection?.type === 'deck' && this.selection.slot === idx;
-        const isTargetGlow =
-          Boolean(selectedTrayItem) &&
-          (selectedTrayItem!.kind === 'weapon' || w !== null);
 
         if (!w) {
+          const isWeaponTarget = selectedTrayItem?.kind === 'weapon';
           return `
             <button
-              class="deck-card empty ${isTargetGlow ? 'target-glow' : ''} ${isDeckSelected ? 'selected' : ''}"
+              class="deck-card empty ${isWeaponTarget ? 'target-glow' : ''} ${isDeckSelected ? 'selected' : ''}"
               data-deck-idx="${idx}"
-              aria-label="空き枠${idx + 1}"
+              aria-label="Slot ${idx + 1}"
             >
               <span>＋</span>
             </button>
@@ -364,28 +353,50 @@ export class GameAppUI {
         const evoReady = this.engine.getReadyEvolution(idx);
         const mergeReady = this.engine.getReadyStarMergeTrayUid(idx);
 
+        // Highlight specific visual match when a tray item is selected
+        let targetClass = '';
+        if (selectedTrayItem) {
+          if (selectedTrayItem.kind === 'core') {
+            const matchesEvo = EVOLUTION_RECIPES.some(
+              (r) =>
+                r.baseWeaponId === w.weaponId &&
+                r.requiredCoreId === selectedTrayItem.coreId
+            );
+            targetClass = matchesEvo ? 'target-evo' : 'target-glow';
+          } else {
+            const baseRec = EVOLUTION_RECIPES.find((r) => r.resultWeaponId === w.weaponId);
+            const matchesMerge =
+              w.stars < 5 &&
+              (w.weaponId === selectedTrayItem.weaponId ||
+                baseRec?.baseWeaponId === selectedTrayItem.weaponId);
+            targetClass = matchesMerge ? 'target-merge' : 'target-glow';
+          }
+        }
+
+        // Pure visual 1-tap action badge: shows actual evolved icon or ⬆★!
         let actionBadge = '';
         if (evoReady) {
-          actionBadge = `<span class="one-tap-badge evo" data-one-tap-evo="${idx}">✨進化</span>`;
+          const evoRes = WEAPONS[evoReady.resultWeaponId];
+          actionBadge = `<span class="one-tap-badge evo" data-one-tap-evo="${idx}">✨${iconImg(evoRes.sprite, evoRes.name, 'sm')}</span>`;
         } else if (mergeReady) {
-          actionBadge = `<span class="one-tap-badge" data-one-tap-merge="${idx}">★合体</span>`;
+          actionBadge = `<span class="one-tap-badge" data-one-tap-merge="${idx}">⬆★</span>`;
         }
 
         const socketsHtml = Array.from({ length: MAX_SOCKETS }, (_, sIdx) => {
           const cId = w.cores[sIdx];
           if (!cId) return '<span class="socket-empty"></span>';
-          return iconImg(MOD_CORES[cId].sprite, MOD_CORES[cId].shortName, 'sm');
+          return iconImg(MOD_CORES[cId].sprite, MOD_CORES[cId].name, 'sm');
         }).join('');
 
         return `
           <button
-            class="deck-card ${def.isEvolved ? 'mythic' : ''} ${isDeckSelected ? 'selected' : ''} ${isTargetGlow ? 'target-glow' : ''}"
+            class="deck-card ${def.isEvolved ? 'mythic' : ''} ${isDeckSelected ? 'selected' : ''} ${targetClass}"
             data-deck-idx="${idx}"
+            title="${def.name}"
           >
             ${actionBadge}
             <div class="card-stars">${'★'.repeat(w.stars)}</div>
-            ${iconImg(def.sprite, def.name)}
-            <div class="card-name" style="color:${def.color}">${def.name}</div>
+            ${iconImg(def.sprite, def.name, 'lg')}
             <div class="socket-dots">${socketsHtml}</div>
             <div class="cd-strip">
               <div class="cd-strip-fill" data-cd-slot="${idx}" style="background:${def.color}"></div>
@@ -395,9 +406,8 @@ export class GameAppUI {
       })
       .join('');
 
-    // Show contextual hint strip ONLY when something is selected!
     const hintHtml = this.selection
-      ? this.buildCompactHintStripHtml(selectedTrayItem)
+      ? this.buildVisualActionStripHtml(selectedTrayItem)
       : '';
 
     const trayHtml = Array.from({ length: MAX_TRAY }, (_, idx) => {
@@ -422,10 +432,11 @@ export class GameAppUI {
           <button
             class="tray-slot ${item.rarity} ${isSelected ? 'selected' : ''}"
             data-tray-uid="${item.uid}"
+            title="${cDef.name}"
           >
             ${isEvoKey ? '<span class="tray-dot evo">✨</span>' : ''}
-            ${iconImg(cDef.sprite, cDef.name)}
-            <span class="tray-label" style="color:${cDef.color}">${cDef.shortName}</span>
+            ${iconImg(cDef.sprite, cDef.name, 'md')}
+            <span class="tray-glyph" style="color:${cDef.color}">${cDef.glyph}</span>
           </button>
         `;
       } else {
@@ -439,10 +450,10 @@ export class GameAppUI {
           <button
             class="tray-slot ${item.rarity} ${isSelected ? 'selected' : ''}"
             data-tray-uid="${item.uid}"
+            title="${wDef.name}"
           >
             ${isMergeMat ? '<span class="tray-dot">★</span>' : ''}
-            ${iconImg(wDef.sprite, wDef.name)}
-            <span class="tray-label" style="color:${wDef.color}">${wDef.name}</span>
+            ${iconImg(wDef.sprite, wDef.name, 'md')}
           </button>
         `;
       }
@@ -451,9 +462,9 @@ export class GameAppUI {
     this.dockEl.innerHTML = `
       <div class="dock-status-bar">
         <div class="relic-strip">${relicIcons}</div>
-        <span class="atk-pill">ATK +${totalAtkPct}%</span>
+        <span class="atk-pill">⚔️ +${totalAtkPct}%</span>
         <button id="btn-salvage-all" class="atk-convert-btn" ${trayCount === 0 ? 'disabled' : ''}>
-          🔥変換 ${trayCount > 0 ? `+${convertGainPct}%` : ''}
+          🔥 ${trayCount > 0 ? `+${convertGainPct}%` : '0'}
         </button>
       </div>
 
@@ -472,24 +483,42 @@ export class GameAppUI {
     this.bindDockEvents();
   }
 
-  private buildCompactHintStripHtml(
+  /** Icon-driven contextual bar (appears only when user taps a card/item) */
+  private buildVisualActionStripHtml(
     selectedTrayItem: SurvivorEngine['lootTray'][number] | undefined
   ): string {
     if (selectedTrayItem) {
       if (selectedTrayItem.kind === 'core') {
         const cDef = MOD_CORES[selectedTrayItem.coreId];
+        const evoMatch = EVOLUTION_RECIPES.find(
+          (r) =>
+            r.requiredCoreId === selectedTrayItem.coreId &&
+            this.engine.deck.some((w) => w && w.weaponId === r.baseWeaponId)
+        );
+        const evoPreview = evoMatch
+          ? `✨${iconImg(WEAPONS[evoMatch.resultWeaponId].sprite, '', 'sm')}`
+          : '⬆ ⚔️';
         return `
           <div class="hint-strip">
-            <span class="hint-text"><strong>${cDef.name}</strong>: ${cDef.shortDesc}</span>
-            <button class="chip-btn" data-salvage-one="${selectedTrayItem.uid}">🔥変換</button>
+            <span class="visual-formula">
+              ${iconImg(cDef.sprite, cDef.name, 'sm')}
+              <strong style="color:${cDef.color}">${cDef.glyph}</strong>
+              <span class="arrow">➔</span>
+              <span>${evoPreview}</span>
+            </span>
+            <button class="chip-btn fire" data-salvage-one="${selectedTrayItem.uid}">🔥 +⚔️</button>
           </div>
         `;
       } else {
         const wDef = WEAPONS[selectedTrayItem.weaponId];
         return `
           <div class="hint-strip">
-            <span class="hint-text"><strong>${wDef.name}</strong>: 上の枠をタップで装備</span>
-            <button class="chip-btn" data-salvage-one="${selectedTrayItem.uid}">🔥変換</button>
+            <span class="visual-formula">
+              ${iconImg(wDef.sprite, wDef.name, 'sm')}
+              <span class="arrow">➔</span>
+              <span>⬆ ＋ / ★</span>
+            </span>
+            <button class="chip-btn fire" data-salvage-one="${selectedTrayItem.uid}">🔥 +⚔️</button>
           </div>
         `;
       }
@@ -503,14 +532,18 @@ export class GameAppUI {
       const unsocketBtns = w.cores
         .map((cId, cIdx) => {
           const cDef = MOD_CORES[cId];
-          return `<button class="chip-btn" data-unsocket-slot="${slot}" data-unsocket-idx="${cIdx}">${cDef.shortName}✕</button>`;
+          return `<button class="chip-btn" data-unsocket-slot="${slot}" data-unsocket-idx="${cIdx}">${iconImg(cDef.sprite, '', 'sm')} ✕</button>`;
         })
         .join('');
 
       return `
         <div class="hint-strip">
-          <span class="hint-text"><strong>${def.name} ★${w.stars}</strong> ${def.shortDesc}</span>
-          ${unsocketBtns}
+          <span class="visual-formula">
+            ${iconImg(def.sprite, def.name, 'sm')}
+            <span style="color:var(--gold);">${'★'.repeat(w.stars)}</span>
+            <span style="color:var(--muted);">⇄</span>
+          </span>
+          <div class="unsocket-row">${unsocketBtns}</div>
         </div>
       `;
     }
@@ -609,7 +642,7 @@ export class GameAppUI {
   }
 
   // ==========================================
-  // CLEAN, SPACIOUS SANCTUARY SHELL
+  // VISUAL-FIRST SANCTUARY SHELL
   // ==========================================
 
   private hasAffordableInBranch(branch?: TreeBranchTab): boolean {
@@ -625,11 +658,83 @@ export class GameAppUI {
     return false;
   }
 
+  /** Renders pure visual Before -> After formula (or unlocked item icons) for any Skill Node */
+  private buildNodeVisualFormulaHtml(nodeId: SkillNodeId, lv: number, maxLv: number): string {
+    const next = Math.min(maxLv, lv + 1);
+    const arrow = lv < maxLv ? '<span class="arrow">➔</span>' : '';
+
+    switch (nodeId) {
+      case 'atk_1':
+        return lv < maxLv
+          ? `⚔️ +${lv * 14}% ${arrow} <strong>+${next * 14}%</strong>`
+          : `⚔️ <strong>+${lv * 14}%</strong>`;
+      case 'unlock_blood':
+        return `${iconImg(WEAPONS.blood_blade.sprite, '', 'sm')} ＋ ${iconImg(MOD_CORES.core_vamp.sprite, '', 'sm')} 🔓`;
+      case 'deck_slot_5':
+        return `📦 4 ${arrow} <strong>5</strong>`;
+      case 'deck_slot_6':
+        return `📦 5 ${arrow} <strong>6</strong>`;
+      case 'evo_mastery':
+        return lv < maxLv
+          ? `✨ +${lv * 25}% ${arrow} <strong>+${next * 25}%</strong>${next >= 2 ? ' ★2' : ''}`
+          : `✨ <strong>+${lv * 25}% ★2</strong>`;
+      case 'loot_rate':
+        return lv < maxLv
+          ? `🍀 +${lv * 12}% ${arrow} <strong>+${next * 12}%</strong>`
+          : `🍀 <strong>+${lv * 12}%</strong>`;
+      case 'starter_pack':
+        return lv < maxLv
+          ? `🎁 ${lv} ${arrow} <strong>${next}</strong>`
+          : `🎁 <strong>${lv}</strong>`;
+      case 'mimic_hunter':
+        return lv < maxLv
+          ? `💰👑 +${lv * 30}% ${arrow} <strong>+${next * 30}%</strong>`
+          : `💰👑 <strong>+${lv * 30}%</strong>`;
+      case 'convert_boost':
+        return lv < maxLv
+          ? `🔥 +${lv * 35}% ${arrow} <strong>+${next * 35}%</strong>`
+          : `🔥 <strong>+${lv * 35}%</strong>`;
+      case 'boss_bounty':
+        return lv < maxLv
+          ? `👑🎁 ${3 + lv * 2} ${arrow} <strong>${3 + next * 2}</strong>`
+          : `👑🎁 <strong>${3 + lv * 2}</strong>`;
+      case 'haste_1':
+        return lv < maxLv
+          ? `⏩ -${lv * 6}% ${arrow} <strong>-${next * 6}%</strong>`
+          : `⏩ <strong>-${lv * 6}%</strong>`;
+      case 'unlock_thunder':
+        return `${iconImg(WEAPONS.thunder_lance.sprite, '', 'sm')} ＋ ${iconImg(MOD_CORES.core_giant.sprite, '', 'sm')} 🔓`;
+      case 'unlock_arcane':
+        return `${iconImg(WEAPONS.arcane_tome.sprite, '', 'sm')} 🔓`;
+      case 'chain_amp':
+        return lv < maxLv
+          ? `🔗 +${lv * 35}% ${arrow} <strong>+${next * 35}%</strong>`
+          : `🔗 <strong>+${lv * 35}%</strong>`;
+      case 'overdrive':
+        return lv < maxLv
+          ? `👟 +${lv * 14}% ${arrow} <strong>+${next * 14}%</strong>`
+          : `👟 <strong>+${lv * 14}%</strong>`;
+      case 'vit_1':
+        return lv < maxLv
+          ? `❤️ ${140 + lv * 30} ${arrow} <strong>${140 + next * 30}</strong>`
+          : `❤️ <strong>${140 + lv * 30}</strong>`;
+      case 'unlock_barrier':
+        return `${iconImg(MOD_CORES.core_barrier.sprite, '', 'sm')} 🔓`;
+      case 'regen_shield':
+        return lv < maxLv
+          ? `🛡️ ${lv * 25} ${arrow} <strong>${next * 25}</strong> · 💚`
+          : `🛡️ <strong>${lv * 25}</strong> · 💚`;
+      case 'phoenix_revive':
+        return `💀 ➔ 🔥 <strong>❤️ 60%</strong>`;
+      default:
+        return '✨';
+    }
+  }
+
   private renderSanctuaryOverlay(): void {
     const meta = this.engine.meta;
     const anyAffordable = this.hasAffordableInBranch();
-    const starter1 = WEAPONS[meta.dropDeck.weapons[0]];
-    const starter2 = WEAPONS[meta.dropDeck.weapons[1]];
+    const starter = WEAPONS[meta.dropDeck.weapons[0]];
 
     const tabBodyHtml =
       this.sanctuaryTab === 'tree'
@@ -641,12 +746,12 @@ export class GameAppUI {
     this.overlayEl.innerHTML = `
       <div class="sanctuary-page">
         <header class="sanct-topbar">
-          <div class="sanct-brand">⚔️ RELIC SURVIVOR</div>
+          <div class="sanct-brand">⚔️ RELIC</div>
           <div class="sanct-stats">
-            <span class="stat-chip">👑 F-${meta.bestFloor}</span>
+            <span class="stat-chip">👑 F${meta.bestFloor}</span>
             <span class="stat-chip shards">💎 ${meta.soulShards}</span>
-            <button id="btn-open-guide" class="icon-btn" title="進化レシピ">📖</button>
-            <button id="btn-sanct-mute" class="icon-btn" title="効果音">${sfx.muted ? '🔇' : '🔊'}</button>
+            <button id="btn-open-guide" class="icon-btn" aria-label="Recipes">📖</button>
+            <button id="btn-sanct-mute" class="icon-btn" aria-label="Audio">${sfx.muted ? '🔇' : '🔊'}</button>
           </div>
         </header>
 
@@ -656,7 +761,7 @@ export class GameAppUI {
             data-sanct-tab="tree"
             role="tab"
           >
-            🌳 ノード強化
+            🌳 強化
             ${anyAffordable ? '<span class="notif-dot"></span>' : ''}
           </button>
           <button
@@ -664,7 +769,7 @@ export class GameAppUI {
             data-sanct-tab="deck"
             role="tab"
           >
-            🃏 ドロップデッキ
+            🃏 デッキ
           </button>
         </nav>
 
@@ -674,11 +779,8 @@ export class GameAppUI {
 
         <footer class="sanct-footer">
           <button id="btn-depart" class="btn-start-big">
-            <span>⚔️ 出撃する</span>
-            <span class="depart-icons">
-              ${starter1 ? iconImg(starter1.sprite, starter1.name, 'sm') : ''}
-              ${starter2 ? iconImg(starter2.sprite, starter2.name, 'sm') : ''}
-            </span>
+            ${starter ? `<span class="depart-icons">${iconImg(starter.sprite, starter.name)}</span>` : ''}
+            <span>▶ PLAY</span>
           </button>
         </footer>
       </div>
@@ -691,7 +793,6 @@ export class GameAppUI {
   private buildSkillTreeTabHtml(): string {
     const meta = this.engine.meta;
 
-    // 4 clean branch selector pills
     const branchBarHtml = BRANCH_TABS.map((b) => {
       const hasAff = this.hasAffordableInBranch(b.id);
       return `
@@ -700,7 +801,7 @@ export class GameAppUI {
           style="--branch-color:${b.color};"
           data-branch-tab="${b.id}"
         >
-          ${b.icon} ${b.label}
+          <span class="branch-icon">${b.icon}</span>
           ${hasAff ? '<span class="notif-dot sm"></span>' : ''}
         </button>
       `;
@@ -708,13 +809,10 @@ export class GameAppUI {
 
     const branchNodes = SKILL_NODES.filter((n) => n.branch === this.activeBranch);
     const branchIds = new Set(branchNodes.map((n) => n.id));
-
-    // Ensure selectedNodeId belongs to activeBranch
     if (!branchIds.has(this.selectedNodeId) && branchNodes.length > 0) {
       this.selectedNodeId = branchNodes[0].id;
     }
 
-    // Crisp SVG connectors only between nodes inside this branch
     const edgesHtml = branchNodes
       .filter((n) => n.parentId && branchIds.has(n.parentId))
       .map((n) => {
@@ -729,14 +827,13 @@ export class GameAppUI {
           ? n.color
           : reachable
             ? 'rgba(250, 204, 21, 0.7)'
-            : 'rgba(148, 163, 184, 0.25)';
+            : 'rgba(148, 163, 184, 0.24)';
         const dash = unlocked ? '' : 'stroke-dasharray="2.5 2"';
 
-        return `<line x1="${pPos.x}" y1="${pPos.y}" x2="${cPos.x}" y2="${cPos.y}" stroke="${stroke}" stroke-width="${unlocked ? 1.4 : 0.9}" ${dash} stroke-linecap="round" />`;
+        return `<line x1="${pPos.x}" y1="${pPos.y}" x2="${cPos.x}" y2="${cPos.y}" stroke="${stroke}" stroke-width="${unlocked ? 1.5 : 0.9}" ${dash} stroke-linecap="round" />`;
       })
       .join('');
 
-    // Spacious node buttons with clean short labels underneath
     const nodesHtml = branchNodes
       .map((n) => {
         const pos = BRANCH_NODE_POS[n.id]!;
@@ -763,25 +860,23 @@ export class GameAppUI {
               ? `💎${cost}`
               : '🔒';
 
-        const cleanName = SHORT_NODE_LABELS[n.id] ?? n.name.replace('【奥義】', '');
-
         return `
           <button
             class="tree-node-wrap ${stateClass} ${affordable ? 'affordable' : ''} ${isSelected ? 'selected' : ''}"
             style="left:${pos.x}%;top:${pos.y}%;--node-color:${n.color};"
             data-node-id="${n.id}"
+            title="${n.name}"
           >
             <span class="tree-node-circle">
-              ${iconImg(n.sprite, n.name)}
+              ${iconImg(n.sprite, n.name, 'md')}
               <span class="node-lv-pill">${lvTag}</span>
             </span>
-            <span class="tree-node-label">${cleanName}</span>
+            <span class="tree-node-tag">${NODE_VISUAL_TAG[n.id] ?? ''}</span>
           </button>
         `;
       })
       .join('');
 
-    // Clean Inspector Bar below the tree
     const selDef = SKILL_NODE_MAP[this.selectedNodeId] ?? branchNodes[0];
     const selLv = meta.nodes[selDef.id] ?? 0;
     const selMax = selLv >= selDef.maxLevel;
@@ -794,10 +889,10 @@ export class GameAppUI {
     let actionBtnHtml = '';
     if (selMax) {
       actionBtnHtml = isUnlockNode
-        ? `<button class="btn-buy affordable" data-jump-deck="1">デッキ編成 ➔</button>`
-        : `<button class="btn-buy" disabled>MAX</button>`;
+        ? `<button class="btn-buy affordable" data-jump-deck="1">🃏 ➔</button>`
+        : `<button class="btn-buy" disabled>👑</button>`;
     } else if (!selReachable && parentDef) {
-      actionBtnHtml = `<button class="btn-buy" data-select-parent="${parentDef.id}">🔒 未解放</button>`;
+      actionBtnHtml = `<button class="btn-buy" data-select-parent="${parentDef.id}">🔒 ${iconImg(parentDef.sprite, '', 'sm')}</button>`;
     } else {
       actionBtnHtml = `
         <button
@@ -805,10 +900,12 @@ export class GameAppUI {
           data-upgrade-node="${selDef.id}"
           ${!selAffordable ? 'disabled' : ''}
         >
-          ${selLv === 0 ? '解放' : '強化'} 💎${selCost}
+          ⬆ 💎${selCost}
         </button>
       `;
     }
+
+    const formulaHtml = this.buildNodeVisualFormulaHtml(selDef.id, selLv, selDef.maxLevel);
 
     return `
       <div class="branch-bar">${branchBarHtml}</div>
@@ -824,12 +921,12 @@ export class GameAppUI {
         <div class="inspector-main">
           ${iconImg(selDef.sprite, selDef.name, 'lg')}
           <div class="inspector-text">
-            <div class="inspector-title">
-              <strong>${selDef.name}</strong>
-              <span class="inspector-lv">Lv.${selLv}/${selDef.maxLevel}</span>
-            </div>
-            <div class="inspector-desc">
-              ${!selReachable && parentDef ? `先に「${parentDef.name}」を解放` : selDef.desc(selLv)}
+            <div class="inspector-formula">${formulaHtml}</div>
+            <div class="inspector-dots">
+              ${Array.from(
+                { length: selDef.maxLevel },
+                (_, i) => `<span class="lv-pip ${i < selLv ? 'on' : ''}"></span>`
+              ).join('')}
             </div>
           </div>
         </div>
@@ -845,21 +942,28 @@ export class GameAppUI {
 
     const presetsHtml = DROP_DECK_PRESETS.map(
       (p) => `
-        <button class="preset-chip" data-preset-id="${p.id}">
-          ${SHORT_PRESET_LABELS[p.id] ?? p.name}
+        <button class="preset-chip" data-preset-id="${p.id}" title="${p.name}">
+          ${PRESET_ICONS[p.id] ?? '⚔️'}
         </button>
       `
     ).join('');
 
-    const evoLineHtml =
+    // Pure visual recipe chips: [WeaponIcon] + [CoreIcon] -> [MythicIcon]!
+    const evoRecipesHtml =
       activeEvos.length > 0
         ? activeEvos
             .map((r) => {
+              const base = WEAPONS[r.baseWeaponId];
+              const core = MOD_CORES[r.requiredCoreId];
               const res = WEAPONS[r.resultWeaponId];
-              return `<span class="evo-mini">${iconImg(res.sprite, res.name, 'sm')}${res.name}</span>`;
+              return `
+                <span class="evo-pair-pill" title="${r.title}">
+                  ${iconImg(base.sprite, base.name, 'sm')}+${iconImg(core.sprite, core.name, 'sm')}➔${iconImg(res.sprite, res.name, 'sm')}
+                </span>
+              `;
             })
             .join('')
-        : '<span style="color:#fbbf24;">進化ペアなし</span>';
+        : '<span class="evo-none">—</span>';
 
     const weaponTilesHtml = BASE_WEAPON_IDS.map((wId) => {
       const def = WEAPONS[wId];
@@ -869,19 +973,20 @@ export class GameAppUI {
 
       let corner = '';
       if (!unlocked) corner = '<span class="tile-tag lock">🔒</span>';
-      else if (deckIdx === 0 || deckIdx === 1) {
-        corner = `<span class="tile-tag starter">初期${deckIdx + 1}</span>`;
-      }
+      else if (deckIdx === 0) corner = '<span class="tile-tag starter">⭐</span>';
 
       const dataAttr = unlocked
         ? `data-toggle-weapon="${wId}"`
         : `data-goto-node="${def.unlockNodeId ?? 'atk_1'}"`;
 
       return `
-        <button class="deck-tile ${selected ? 'selected' : ''} ${!unlocked ? 'locked' : ''}" ${dataAttr}>
+        <button
+          class="deck-tile ${selected ? 'selected' : ''} ${!unlocked ? 'locked' : ''}"
+          ${dataAttr}
+          title="${def.name}"
+        >
           ${corner}
-          ${iconImg(def.sprite, def.name)}
-          <span class="tile-name" style="color:${unlocked ? def.color : 'var(--muted)'}">${def.name}</span>
+          ${iconImg(def.sprite, def.name, 'lg')}
         </button>
       `;
     }).join('');
@@ -891,16 +996,22 @@ export class GameAppUI {
       const unlocked = isCoreUnlocked(cId, meta.nodes);
       const selected = deck.cores.includes(cId);
 
-      const corner = !unlocked ? '<span class="tile-tag lock">🔒</span>' : '';
+      const corner = !unlocked
+        ? '<span class="tile-tag lock">🔒</span>'
+        : `<span class="tile-glyph" style="color:${def.color}">${def.glyph}</span>`;
+
       const dataAttr = unlocked
         ? `data-toggle-core="${cId}"`
         : `data-goto-node="${def.unlockNodeId ?? 'atk_1'}"`;
 
       return `
-        <button class="deck-tile ${selected ? 'selected' : ''} ${!unlocked ? 'locked' : ''}" ${dataAttr}>
+        <button
+          class="deck-tile ${selected ? 'selected' : ''} ${!unlocked ? 'locked' : ''}"
+          ${dataAttr}
+          title="${def.name}"
+        >
           ${corner}
-          ${iconImg(def.sprite, def.name)}
-          <span class="tile-name" style="color:${unlocked ? def.color : 'var(--muted)'}">${def.shortName}</span>
+          ${iconImg(def.sprite, def.name, 'lg')}
         </button>
       `;
     }).join('');
@@ -908,28 +1019,21 @@ export class GameAppUI {
     return `
       <div class="deck-clean-wrap">
         <div class="deck-top-row">
-          <span class="deck-sublabel">プリセット</span>
+          <div class="evo-strip-list">✨ ${evoRecipesHtml}</div>
           <div class="preset-chips">${presetsHtml}</div>
         </div>
 
-        <div class="evo-strip">
-          <span class="evo-strip-label">✨進化</span>
-          <div class="evo-strip-list">${evoLineHtml}</div>
-        </div>
-
         <div class="pool-head">
-          <span>⚔️ 武器</span>
-          <span class="pool-count">${deck.weapons.length}/${MAX_DECK_WEAPONS}（最低${MIN_DECK_WEAPONS}）</span>
+          <span>⚔️</span>
+          <span class="pool-count">${deck.weapons.length} / ${MAX_DECK_WEAPONS}</span>
         </div>
         <div class="tile-grid">${weaponTilesHtml}</div>
 
         <div class="pool-head">
-          <span>💎 改造コア</span>
-          <span class="pool-count">${deck.cores.length}/${MAX_DECK_CORES}（最低${MIN_DECK_CORES}）</span>
+          <span>💎</span>
+          <span class="pool-count">${deck.cores.length} / ${MAX_DECK_CORES}</span>
         </div>
         <div class="tile-grid">${coreTilesHtml}</div>
-
-        <div class="deck-info-bar">${this.deckInfoLine}</div>
       </div>
     `;
   }
@@ -1016,7 +1120,6 @@ export class GameAppUI {
         const presetId = el.getAttribute('data-preset-id');
         const preset = DROP_DECK_PRESETS.find((p) => p.id === presetId);
         if (preset) {
-          this.deckInfoLine = `${preset.name}: ${preset.desc}`;
           this.engine.applyDropDeckPreset(preset.deck);
         }
       });
@@ -1026,11 +1129,7 @@ export class GameAppUI {
       el.addEventListener('click', () => {
         sfx.unlock();
         const wId = el.getAttribute('data-toggle-weapon') as WeaponId;
-        const w = WEAPONS[wId];
-        this.deckInfoLine = `${w.name}: ${w.shortDesc}`;
-        if (!this.engine.toggleDropDeckWeapon(wId)) {
-          this.renderSanctuaryOverlay();
-        }
+        this.engine.toggleDropDeckWeapon(wId);
       });
     });
 
@@ -1038,11 +1137,7 @@ export class GameAppUI {
       el.addEventListener('click', () => {
         sfx.unlock();
         const cId = el.getAttribute('data-toggle-core') as ModCoreId;
-        const c = MOD_CORES[cId];
-        this.deckInfoLine = `${c.name}: ${c.shortDesc}`;
-        if (!this.engine.toggleDropDeckCore(cId)) {
-          this.renderSanctuaryOverlay();
-        }
+        this.engine.toggleDropDeckCore(cId);
       });
     });
 
@@ -1073,15 +1168,15 @@ export class GameAppUI {
     if (this.engine.phase === 'paused') {
       this.overlayEl.innerHTML = `
         <div class="overlay-screen">
-          <div class="sheet-box" style="max-width:340px;text-align:center;">
-            <h2 style="margin:0 0 12px;font-size:18px;color:var(--gold);">⏸ メニュー</h2>
+          <div class="sheet-box" style="max-width:300px;text-align:center;">
+            <h2 style="margin:0 0 12px;font-size:20px;color:var(--gold);">⏸</h2>
             <div style="display:flex;flex-direction:column;gap:8px;">
-              <button id="btn-resume" class="btn-start-big">▶ 再開する</button>
+              <button id="btn-resume" class="btn-start-big">▶</button>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-                <button id="btn-pause-guide" class="mini-btn" style="padding:10px;">📖 進化レシピ</button>
-                <button id="btn-pause-mute" class="mini-btn" style="padding:10px;">${sfx.muted ? '🔇 消音' : '🔊 効果音'}</button>
+                <button id="btn-pause-guide" class="mini-btn" style="padding:11px;font-size:16px;">📖</button>
+                <button id="btn-pause-mute" class="mini-btn" style="padding:11px;font-size:16px;">${sfx.muted ? '🔇' : '🔊'}</button>
               </div>
-              <button id="btn-retreat" class="mini-btn" style="padding:10px;color:#fda4af;">🏳️ 拠点へ帰還</button>
+              <button id="btn-retreat" class="mini-btn" style="padding:10px;color:#fda4af;">🏠 ➔</button>
             </div>
           </div>
         </div>
@@ -1109,29 +1204,29 @@ export class GameAppUI {
 
       this.overlayEl.innerHTML = `
         <div class="overlay-screen">
-          <div class="sheet-box" style="max-width:400px;text-align:center;">
-            <h2 style="margin:0 0 10px;font-size:20px;color:${beatLast ? '#facc15' : '#38bdf8'};">
-              ${beatLast ? '🎉 記録更新!!' : '⚔️ 遠征終了'}
-            </h2>
+          <div class="sheet-box" style="max-width:360px;text-align:center;">
+            <div style="font-size:28px;margin-bottom:10px;">
+              ${beatLast ? '👑✨' : '⚔️'}
+            </div>
 
             <div class="record-row">
               <div class="record-cell">
-                <div class="record-label">到達階層</div>
-                <div class="record-val" style="color:var(--gold);">F-${this.engine.floor}</div>
+                <div class="record-label">🏰</div>
+                <div class="record-val" style="color:var(--gold);">F${this.engine.floor}</div>
               </div>
               <div class="record-cell">
-                <div class="record-label">撃破数</div>
+                <div class="record-label">💀</div>
                 <div class="record-val">${this.engine.kills}</div>
               </div>
               <div class="record-cell">
-                <div class="record-label">獲得結晶</div>
-                <div class="record-val" style="color:#d946ef;">+${this.engine.earnedShards}💎</div>
+                <div class="record-label">💎</div>
+                <div class="record-val" style="color:#d946ef;">+${this.engine.earnedShards}</div>
               </div>
             </div>
 
-            <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
-              <button id="btn-to-sanct" class="btn-start-big">🌳 拠点で強化する (${this.engine.meta.soulShards}💎)</button>
-              <button id="btn-retry-now" class="mini-btn" style="padding:10px;">🔄 すぐ再出撃</button>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px;">
+              <button id="btn-to-sanct" class="btn-start-big">🌳 💎 ${this.engine.meta.soulShards}</button>
+              <button id="btn-retry-now" class="mini-btn" style="padding:11px;font-size:15px;">🔄 ▶</button>
             </div>
           </div>
         </div>
@@ -1150,6 +1245,7 @@ export class GameAppUI {
     this.overlayEl.innerHTML = '';
   }
 
+  /** Pure visual Mythic Evolution chart: [Weapon] + [Core] -> ✨ [Mythic] */
   private buildGuideSheetHtml(): string {
     const rows = EVOLUTION_RECIPES.map((r) => {
       const base = WEAPONS[r.baseWeaponId];
@@ -1157,25 +1253,29 @@ export class GameAppUI {
       const res = WEAPONS[r.resultWeaponId];
       const found = this.engine.meta.discoveredWeapons.includes(r.resultWeaponId);
       return `
-        <div class="guide-row">
-          <div style="font-size:12px;font-weight:800;color:${found ? '#fde047' : '#f8fafc'};display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-            ${iconImg(base.sprite, base.name, 'sm')}${base.name} ＋ ${iconImg(core.sprite, core.name, 'sm')}${core.shortName} ➔ ${iconImg(res.sprite, res.name, 'sm')}${res.name}
-          </div>
+        <div class="guide-row ${found ? 'found' : ''}">
+          ${iconImg(base.sprite, base.name, 'md')}
+          <span class="guide-op">＋</span>
+          <span class="guide-core-wrap">
+            ${iconImg(core.sprite, core.name, 'md')}
+            <span class="guide-glyph" style="color:${core.color}">${core.glyph}</span>
+          </span>
+          <span class="guide-op">➔</span>
+          <span class="guide-res-wrap">
+            ✨ ${iconImg(res.sprite, res.name, 'lg')}
+          </span>
         </div>
       `;
     }).join('');
 
     return `
       <div class="overlay-screen" style="z-index:50;">
-        <div class="sheet-box" style="max-width:460px;">
+        <div class="sheet-box" style="max-width:340px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-            <h3 style="margin:0;font-size:15px;color:var(--gold);">📖 神話進化レシピ</h3>
+            <span style="font-size:16px;font-weight:900;color:var(--gold);">📖 ✨</span>
             <button id="btn-close-guide" class="mini-btn">✕</button>
           </div>
-          ${rows}
-          <div style="margin-top:8px;font-size:10px;color:var(--muted);">
-            Assets: Superpowers RPG Battle System (CC0 1.0)
-          </div>
+          <div class="guide-grid">${rows}</div>
         </div>
       </div>
     `;

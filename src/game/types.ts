@@ -78,6 +78,7 @@ export interface ModCoreDef {
   id: ModCoreId;
   name: string;
   shortName: string;
+  glyph: string;
   sprite: string;
   unlockNodeId?: SkillNodeId;
   color: string;
